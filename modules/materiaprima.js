@@ -286,8 +286,59 @@ function filaBovinaHtml(b, usarPrimero) {
         <td data-label="Peso actual"><b>${b.pesoActual}</b></td>
         <td data-label="Estado"><span class="badge ${clase}">${mpEsc(etiqueta)}</span></td>
         <td class="mp-meta">${[b.zona || 'Sin zona', diasTexto(diasDesdeIngreso(b.fecha)), b.proveedor && b.proveedor !== '-' ? b.proveedor : '', b.guia ? 'Guía ' + b.guia : ''].filter(Boolean).map(mpEsc).join(' · ')}</td>
-        <td data-label="Acciones" class="mp-acc">${editable ? `<button type="button" class="btn-classic btn-icon-sm mp-edit-btn" data-id="${mpEsc(b.idBovina)}" data-peso="${b.pesoActual}" title="Editar peso" aria-label="Editar peso de ${mpEsc(b.idBovina)}"><i class="ti ti-pencil"></i></button> <button type="button" class="btn-classic btn-icon-sm mp-del-btn" data-id="${mpEsc(b.idBovina)}" data-peso="${b.pesoActual}" title="Eliminar" aria-label="Eliminar ${mpEsc(b.idBovina)}" style="color:var(--rojo);"><i class="ti ti-trash"></i></button>` : ''}</td>
+        <td data-label="Acciones" class="mp-acc">${accionesBovinaHtml(b, tipo, editable)}</td>
       </tr>`;
+}
+
+// Botones de cada manga:
+// · Disponible entera: editar peso / eliminar / no existe
+// · Disponible empezada: no existe
+// · Reservada por un operario: quitar reserva / no existe
+// · En máquina o agotada: nada
+function accionesBovinaHtml(b, tipo, editable) {
+  const id = mpEsc(b.idBovina), peso = b.pesoActual;
+  const btn = (clase, icono, titulo, extra = '') =>
+    `<button type="button" class="btn-classic btn-icon-sm ${clase}" data-id="${id}" data-peso="${peso}" data-por="${mpEsc(b.reservadaPor || '')}" title="${titulo}" aria-label="${titulo} ${id}"${extra}><i class="ti ${icono}"></i></button>`;
+  const faltante = btn('mp-faltante-btn', 'ti-ghost', 'No existe (marcar faltante)', ' style="color:var(--ambar);"');
+  if (tipo === 'enuso') return b.estado === 'Reservada' ? `${btn('mp-liberar-btn', 'ti-arrow-back-up', 'Quitar reserva')} ${faltante}` : '';
+  if (tipo !== 'disponibles') return '';
+  return (editable
+    ? `${btn('mp-edit-btn', 'ti-pencil', 'Editar peso')} ${btn('mp-del-btn', 'ti-trash', 'Eliminar', ' style="color:var(--rojo);"')} `
+    : '') + faltante;
+}
+
+// El almacén quita la reserva de un operario (la manga vuelve a estar disponible)
+function mpQuitarReserva(btn) {
+  const id = btn.dataset.id, por = btn.dataset.por || 'un operario';
+  if (!confirm(`${id} está reservada por ${por}.\n\n¿Quitar la reserva? La manga vuelve a "Disponible" y ${por} ya no la verá en su espacio.`)) return;
+  btn.disabled = true;
+  fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'liberar_manga', id_bovina: id, forzar: true, usuario: 'almacenero' }) })
+    .then((r) => r.json())
+    .then((res) => {
+      if (!res.ok) { alert('Error: ' + (res.error || 'no se pudo quitar la reserva')); btn.disabled = false; return; }
+      return fetchMpStock().then(() => abrirDetalleBovinas(mpDetalleActual));
+    })
+    .catch((err) => { alert('Error de conexión: ' + err.message); btn.disabled = false; });
+}
+
+// La manga no existe físicamente: queda como faltante (peso 0) y se guarda el motivo
+function mpMarcarFaltante(btn) {
+  const id = btn.dataset.id, peso = Number(btn.dataset.peso) || 0, por = btn.dataset.por;
+  const motivo = prompt(`${id} (${peso} kg${por ? ', reservada por ' + por : ''})\n\nSe marcará como FALTANTE: sale del stock y se descuentan ${peso} kg.\nQueda registrado en AJUSTES con el motivo.\n\nMotivo:`, 'No se encontró en el almacén');
+  if (motivo === null) return;
+  if (!motivo.trim()) { alert('Escribe el motivo.'); return; }
+  btn.disabled = true;
+  fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'marcar_faltante', id_bovina: id, motivo: motivo.trim(), usuario: 'almacenero' }) })
+    .then((r) => r.json())
+    .then((res) => {
+      if (!res.ok) {
+        const viejo = /acci[oó]n|desconocid|no v[aá]lid/i.test(res.error || '');
+        alert('Error: ' + (viejo ? 'el servidor del ERP aún no tiene esta función. Hay que publicar la nueva versión del Apps Script (Codigo.gs).' : (res.error || 'no se pudo marcar')));
+        btn.disabled = false; return;
+      }
+      return fetchMpStock().then(() => abrirDetalleBovinas(mpDetalleActual));
+    })
+    .catch((err) => { alert('Error de conexión: ' + err.message); btn.disabled = false; });
 }
 
 // ---------- Ingreso de bovinas ----------
@@ -820,6 +871,8 @@ function handleMpBovinasClick(e) {
   if (!btn) return;
   if (btn.classList.contains('mp-edit-btn')) return mpIniciarEdicion(btn);
   if (btn.classList.contains('mp-del-btn')) return mpEliminarBovina(btn);
+  if (btn.classList.contains('mp-liberar-btn')) return mpQuitarReserva(btn);
+  if (btn.classList.contains('mp-faltante-btn')) return mpMarcarFaltante(btn);
   if (btn.classList.contains('mp-edit-cancelar')) return abrirDetalleBovinas(mpDetalleActual);
   if (btn.classList.contains('mp-edit-guardar')) return mpGuardarEdicion(btn);
 }

@@ -81,6 +81,7 @@ function doPost(e) {
     if (data.action === 'soltar_produccion') return jsonResponse(soltarProduccion(data));
     if (data.action === 'reservar_mangas') return jsonResponse(reservarMangas(data));
     if (data.action === 'liberar_manga') return jsonResponse(liberarManga(data));
+    if (data.action === 'marcar_faltante') return jsonResponse(marcarMangaFaltante(data));
     if (data.action === 'leer_orden_imagen') return jsonResponse(leerOrdenImagen(data.imagen_base64, data.mime_type));
     if (data.action === 'conciliar_stock') return jsonResponse(conciliarStock(data));
     if (data.action === 'editar_bovina') return jsonResponse(editarBovina(data));
@@ -1535,7 +1536,47 @@ function reservarMangas(data) {
 }
 
 // Devuelve una manga reservada al almacén (vuelve a estar disponible para todos)
+// La manga no existe físicamente (se registró de más o se perdió): queda "Faltante" con peso 0,
+// se quita cualquier reserva y se deja el ajuste anotado (quién, cuándo, cuánto y por qué).
+// No se puede si está en máquina ("En proceso").
+function marcarMangaFaltante(data) {
+  const id = String(data.id_bovina || '').trim();
+  const motivo = String(data.motivo || '').trim().slice(0, 200);
+  if (!id) return { ok: false, error: 'Falta la manga.' };
+  if (!motivo) return { ok: false, error: 'Escribe el motivo.' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet(SHEET_BOVINAS);
+    const values = sh.getDataRange().getValues();
+    const h = values[0].map(String);
+    const cId = h.indexOf('ID_BOVINA'), cEst = h.indexOf('ESTADO'), cAct = h.indexOf('PESO_ACTUAL'), cMat = h.indexOf('ID_MATERIAL');
+    const cRes = h.indexOf('RESERVADA_POR'), cFec = h.indexOf('FECHA_RESERVA');
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][cId]) !== id) continue;
+      const est = String(values[i][cEst]);
+      if (est === 'En proceso') return { ok: false, error: 'Esa manga está en máquina ahora. Primero hay que terminar o soltar la producción.' };
+      if (est === 'Faltante' || est === 'Eliminado') return { ok: false, error: 'Esa manga ya figura como ' + est.toLowerCase() + '.' };
+      const anterior = Number(values[i][cAct]) || 0;
+      const reservadaPor = est === 'Reservada' && cRes !== -1 ? String(values[i][cRes] || '') : '';
+      sh.getRange(i + 1, cAct + 1).setValue(0);
+      sh.getRange(i + 1, cEst + 1).setValue('Faltante');
+      if (cRes !== -1) sh.getRange(i + 1, cRes + 1).setValue('');
+      if (cFec !== -1) sh.getRange(i + 1, cFec + 1).setValue('');
+      getHojaAjustes().appendRow([new Date(), 'FALTANTE', values[i][cMat], id, anterior, 0, data.usuario || '',
+        motivo + (reservadaPor ? ' (estaba reservada por ' + reservadaPor + ')' : '')]);
+      invalidarCacheStock();
+      return { ok: true, kgDescontados: anterior };
+    }
+    return { ok: false, error: 'No se encontró la manga ' + id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function liberarManga(data) {
+  // forzar: el almacén quita la reserva aunque no sea el operario que la tiene
+  const forzar = data.forzar === true;
   const operario = String(data.operario || '').trim().toUpperCase();
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -1547,7 +1588,7 @@ function liberarManga(data) {
     for (let i = 1; i < values.length; i++) {
       if (String(values[i][cId]) !== String(data.id_bovina)) continue;
       if (String(values[i][cEst]) !== 'Reservada') return { ok: false, error: 'Esa manga no está reservada.' };
-      if (cRes === -1 || String(values[i][cRes] || '').trim().toUpperCase() !== operario) return { ok: false, error: 'Esa manga está reservada por otra persona.' };
+      if (!forzar && (cRes === -1 || String(values[i][cRes] || '').trim().toUpperCase() !== operario)) return { ok: false, error: 'Esa manga está reservada por otra persona.' };
       sh.getRange(i + 1, cEst + 1).setValue('Disponible');
       sh.getRange(i + 1, cRes + 1).setValue('');
       if (cFec !== -1) sh.getRange(i + 1, cFec + 1).setValue('');
