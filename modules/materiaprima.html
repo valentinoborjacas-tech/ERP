@@ -128,6 +128,8 @@
   @media (min-width: 768px) and (max-width: 1499px){
     #mp-bovinas-thead th:nth-child(4), #mp-bovinas-tbody td[data-label="Almacenero"]{ display:none; }
   }
+  #mp-bovinas-produccion-tbody td.num, #mp-bovinas-panel th.num{ text-align:right; white-space:nowrap; }
+  #mp-bovinas-produccion-tbody tr.mp-prod-total td{ background:var(--superficie-2); border-top:1px solid var(--borde-fuerte); }
   .mp-bov-resumen{ font-size:13px; color:var(--texto-2); margin:-4px 0 10px; }
   .mp-bov-resumen b{ color:var(--texto); }
   tr.mp-bov-zona td{ background:var(--azul-50); color:var(--azul-800); font-weight:600; font-size:12.5px; padding:7px 12px !important; }
@@ -363,9 +365,9 @@
   </div>
 
   <div style="font-weight:bold; margin:12px 0 6px;">Producciones</div>
-  <div class="table-scroll" style="max-height:220px;">
+  <div class="table-scroll" style="max-height:380px;">
     <table class="data-grid">
-      <thead><tr><th>Fecha</th><th>Operario</th><th>ID Manga</th><th>Peso utilizado</th><th>Estado</th></tr></thead>
+      <thead><tr><th>Fecha</th><th>Operario</th><th>ID Manga</th><th class="num">Peso utilizado</th><th class="num" title="Millares de bolsas que salieron en la corrida">Millares</th><th class="num" title="Bolsas aproximadas (millares × 1,000)">Bolsas aprox.</th><th class="num" title="Millares que salen por cada 10 kg de manga">Mill. / 10 kg</th><th>Estado</th></tr></thead>
       <tbody id="mp-bovinas-produccion-tbody"></tbody>
     </table>
   </div>

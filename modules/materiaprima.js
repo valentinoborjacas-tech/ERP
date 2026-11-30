@@ -171,7 +171,7 @@ function abrirDetalleBovinas(idMaterial) {
   mpBovFiltro = 'disponibles';
   document.getElementById('mp-bov-resumen').textContent = '';
   document.querySelectorAll('#mp-bov-filtros .chip b').forEach((b) => { b.textContent = ''; });
-  tbodyProduccion.innerHTML = '<tr><td colspan="5">Cargando…</td></tr>';
+  tbodyProduccion.innerHTML = '<tr><td colspan="8">Cargando…</td></tr>';
 
   fetch(`${API_URL}?action=bovinas&id_material=${encodeURIComponent(idMaterial)}&_=${Date.now()}`, { cache: 'no-store' })
     .then((r) => r.json())
@@ -188,16 +188,7 @@ function abrirDetalleBovinas(idMaterial) {
 
       const produccionesDelMaterial = prodLogData.filter((p) => p.idMaterial === idMaterial);
 
-tbodyProduccion.innerHTML = produccionesDelMaterial.length
-  ? produccionesDelMaterial.map((p) => `
-      <tr>
-        <td data-label="Fecha">${formatFecha(p.fecha)}</td>
-        <td data-label="Operario">${p.operario || ''}</td>
-        <td data-label="ID Manga">${p.idManga || ''}</td>
-        <td data-label="Peso utilizado">${p.pesoUtilizado || ''}</td>
-        <td data-label="Estado">${p.estadoFinal || ''}</td>
-      </tr>`).join('')
-  : '<tr><td colspan="5">Sin producciones registradas.</td></tr>';
+      tbodyProduccion.innerHTML = produccionesHtml(produccionesDelMaterial);
     });
 }
 
@@ -287,6 +278,44 @@ function filaBovinaHtml(b, usarPrimero) {
         <td data-label="Estado"><span class="badge ${clase}">${mpEsc(etiqueta)}</span></td>
         <td class="mp-meta">${[b.zona || 'Sin zona', diasTexto(diasDesdeIngreso(b.fecha)), b.proveedor && b.proveedor !== '-' ? b.proveedor : '', b.guia ? 'Guía ' + b.guia : ''].filter(Boolean).map(mpEsc).join(' · ')}</td>
         <td data-label="Acciones" class="mp-acc">${accionesBovinaHtml(b, tipo, editable)}</td>
+      </tr>`;
+}
+
+// Corridas de producción del material: la más reciente arriba, con millares, bolsas aprox.
+// y rendimiento (millares por cada 10 kg de manga). Al final, el total y el promedio.
+function produccionesHtml(lista) {
+  if (!lista.length) return '<tr><td colspan="8">Sin producciones registradas.</td></tr>';
+  const num = (v) => (v === '' || v == null || isNaN(Number(v)) ? null : Number(v));
+  const fmt = (n, dec = 1) => n == null ? '—' : n.toLocaleString('es-PE', { minimumFractionDigits: 0, maximumFractionDigits: dec });
+  const filas = lista.slice().sort((a, b) => (Date.parse(b.fecha) || 0) - (Date.parse(a.fecha) || 0));
+  let kgTot = 0, milTot = 0, kgConMil = 0;
+  const html = filas.map((p) => {
+    const kgU = num(p.pesoUtilizado), mil = num(p.millares);
+    if (kgU) kgTot += kgU;
+    if (mil) { milTot += mil; if (kgU) kgConMil += kgU; }
+    const rend = mil && kgU ? mil / kgU * 10 : null;
+    const enCurso = String(p.estadoProceso || '') === 'En proceso';
+    return `
+      <tr>
+        <td data-label="Fecha">${formatFecha(p.fecha)}</td>
+        <td data-label="Operario">${mpEsc(p.operario || '')}</td>
+        <td data-label="ID Manga">${mpEsc(p.idManga || '')}</td>
+        <td data-label="Peso utilizado" class="num">${kgU == null ? '—' : fmt(kgU) + ' kg'}</td>
+        <td data-label="Millares" class="num"><b>${fmt(mil, 2)}</b></td>
+        <td data-label="Bolsas aprox." class="num">${mil == null ? '—' : Math.round(mil * 1000).toLocaleString('es-PE')}</td>
+        <td data-label="Mill. / 10 kg" class="num">${fmt(rend, 2)}</td>
+        <td data-label="Estado">${enCurso ? '<span class="badge badge-preparacion">En máquina</span>' : mpEsc(p.estadoFinal || '')}</td>
+      </tr>`;
+  }).join('');
+  const rendProm = milTot && kgConMil ? milTot / kgConMil * 10 : null;
+  return html + `
+      <tr class="mp-prod-total">
+        <td colspan="3"><b>Total · ${filas.length} corrida${filas.length === 1 ? '' : 's'}</b></td>
+        <td class="num" data-label="Peso utilizado"><b>${fmt(kgTot)} kg</b></td>
+        <td class="num" data-label="Millares"><b>${fmt(milTot, 2)}</b></td>
+        <td class="num" data-label="Bolsas aprox."><b>${milTot ? Math.round(milTot * 1000).toLocaleString('es-PE') : '—'}</b></td>
+        <td class="num" data-label="Mill. / 10 kg" title="Promedio"><b>${fmt(rendProm, 2)}</b></td>
+        <td></td>
       </tr>`;
 }
 
