@@ -11,6 +11,7 @@
     <option value="NELSON">NELSON</option>
     <option value="ERIKA">ERIKA</option>
     <option value="GRACIELA">GRACIELA</option>
+    <option value="VALENTINO">VALENTINO</option>
     <option value="__otro__">Otro (escribir nombre)...</option>
   </select>
   <input class="input-classic" id="op-otro" placeholder="Escribe tu nombre" style="margin-top:6px; display:none;" />
@@ -56,15 +57,22 @@
       <div class="op-reloj" title="Tiempo desde que empezaste esta manga">⏱ <span id="op-act-tiempo">—</span></div>
     </div>
     <!-- Producto terminado: qué bolsa salió de esta corrida (entra directo al stock) -->
-    <div class="op-bolsa-box">
+    <div class="op-bolsa-box" id="op-bolsa-box" style="display:none;">
       <div class="op-bolsa-titulo">¿Qué bolsa salió de esta manga?</div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div>
           <label class="field-label">1. ¿Para qué cliente? <span class="required-mark">*</span></label>
           <select class="input-classic" id="op-cliente" style="min-height:46px; font-size:16px;"><option value="">Cargando clientes…</option></select>
         </div>
         <div>
-          <label class="field-label">2. ¿Qué bolsa? <span class="required-mark">*</span></label>
+          <label class="field-label">2. ¿Cómo la empacas? <span class="required-mark">*</span></label>
+          <div class="op-pres" id="op-pres">
+            <button type="button" class="btn-classic" data-pres="10">x10</button>
+            <button type="button" class="btn-classic" data-pres="100">x100</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">3. ¿Qué bolsa? <span class="required-mark">*</span></label>
           <select class="input-classic" id="op-articulo" style="min-height:46px; font-size:16px;" disabled><option value="">— Primero elige el cliente —</option></select>
         </div>
       </div>

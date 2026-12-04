@@ -1055,7 +1055,7 @@ function getProduccion(idManga) {
       idProduccion: p.ID_PRODUCCION || '', estadoProceso: p.ESTADO_PROCESO || '', observaciones: p.OBSERVACIONES || '',
       fechaFin: p.FECHA_FIN instanceof Date ? p.FECHA_FIN.toISOString() : (p.FECHA_FIN || ''),
       duracionMin: p.DURACION_MIN === '' || p.DURACION_MIN == null ? '' : Number(p.DURACION_MIN),
-      idArticulo: p.ID_ARTICULO || '', cliente: p.CLIENTE || '', idIngreso: p.ID_INGRESO || ''
+      idArticulo: p.ID_ARTICULO || '', cliente: p.CLIENTE || '', idIngreso: p.ID_INGRESO || '', empaque: p.EMPAQUE || ''
     };
   });
   return idManga ? resultado.filter(function (p) { return p.idManga === idManga; }) : resultado;
@@ -1437,6 +1437,9 @@ function terminarProduccion(data) {
     asegurarColumna(prodSheet, 'CLIENTE');
     asegurarColumna(prodSheet, 'ID_INGRESO');
   }
+  // Empaque que eligió el sellador (x10 / x100)
+  const empaque = Number(data.presentacion) > 0 ? 'x' + Number(data.presentacion) : '';
+  if (empaque) asegurarColumna(prodSheet, 'EMPAQUE');
 
   const filaProd = hit.getRow();
   const nCols = prodSheet.getLastColumn();
@@ -1477,6 +1480,7 @@ function terminarProduccion(data) {
     set('ID_ARTICULO', idArticulo);
     set('CLIENTE', String(articulo.CLIENTE || '').trim());
   }
+  if (empaque) set('EMPAQUE', empaque);
   rowRange.setValues([row]);
 
   const bhit = bovSheet.createTextFinder(String(idManga)).matchEntireCell(true).findNext();
@@ -1504,7 +1508,7 @@ function terminarProduccion(data) {
     try {
       const ing = ingresoMercaderia({
         origen: 'Producción propia', documento: String(data.id_produccion) + ' · ' + operario,
-        observacion: 'Manga ' + idManga, usuario: operario,
+        observacion: 'Manga ' + idManga + (empaque ? ' · empacado ' + empaque : ''), usuario: operario,
         lineas: [{ id_articulo: idArticulo, cantidad: bolsas, almacen: ALMACEN_PISO, referencia: 'PRODUCCION' }]
       });
       if (ing.ok) {

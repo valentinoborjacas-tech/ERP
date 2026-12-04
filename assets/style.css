@@ -654,6 +654,9 @@ table.data-grid td{ border:1px solid var(--grid-line); padding:4px 6px; }
 .op-bolsa-titulo{ font-size:16px; font-weight:700; color:#0a3d7a; margin-bottom:8px; }
 .op-bolsa-info{ font-size:13px; color:#38475a; margin-top:8px; min-height:18px; }
 .op-bolsa-info b{ color:#15803d; }
+.op-pres{ display:flex; gap:8px; }
+.op-pres .btn-classic{ flex:1; min-height:46px; font-size:18px; font-weight:800; }
+.op-pres .btn-classic.activo{ background:#1d4ed8; border-color:#1d4ed8; color:#fff; }
 .op-item-bolsa{ font-size:12px; color:#15803d; margin-top:2px; }
 @media (max-width: 560px){
   .op-item{ flex-wrap:wrap; }
