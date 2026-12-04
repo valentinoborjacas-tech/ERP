@@ -7,6 +7,9 @@ let opTarea = null;
 let opMisMangas = [];
 let opSeleccion = new Set();   // mangas marcadas para llevar al espacio
 let opRelojTimer = null;
+let opMatTodos = [];           // todos los materiales (para saber color y medida de la manga en proceso)
+let opArticulos = null;        // catálogo de bolsas (producto terminado)
+const OP_ART_CACHE = 'erp_articulos_cache_v1';
 
 // Pesos siempre con 2 decimales (evita 57.900000000000006)
 const opKg = (x) => Math.round((Number(x) || 0) * 100) / 100;
@@ -48,6 +51,9 @@ window.initOperarioModule = function () {
   document.getElementById('op-peso-tuco').addEventListener('input', calcularCierre);
   document.getElementById('op-terminar').addEventListener('click', terminarTarea);
   document.getElementById('op-soltar').addEventListener('click', soltarTarea);
+  document.getElementById('op-cliente').addEventListener('change', opElegirCliente);
+  document.getElementById('op-articulo').addEventListener('change', opElegirArticulo);
+  document.getElementById('op-millares').addEventListener('input', opPintarInfoBolsa);
 
   // Botones dentro de las listas (empezar, devolver, marcar)
   document.getElementById('op-mis-mangas').addEventListener('click', (e) => {
@@ -204,6 +210,7 @@ function renderTareaActiva(t) {
   document.getElementById('op-largo').value = localStorage.getItem('prod_last_largo') || '';
   document.getElementById('op-espesor').value = localStorage.getItem('prod_last_espesor') || '';
   calcularCierre();
+  opPrepararBolsa(t);
 
   // Peso de manga autocompletado con el peso actual de la bovina
   fetch(`${API_URL}?action=bovinas&id_material=${encodeURIComponent(t.idMaterial)}&_=${Date.now()}`, { cache: 'no-store' })
@@ -291,6 +298,18 @@ function terminarTarea() {
   if (inicio <= 0) { alert('Ingresa el peso de la manga.'); return; }
   if (tucoTxt === '' || tuco < 0 || tuco > inicio) { alert('El peso del tuco no es válido.'); return; }
 
+  // Qué bolsa salió: obligatorio (si no está en la lista, se registra igual y se avisa en observaciones)
+  const cliente = document.getElementById('op-cliente').value;
+  const idArticulo = document.getElementById('op-articulo').value;
+  if (!cliente) { alert('Elige para qué cliente es la bolsa.'); document.getElementById('op-cliente').focus(); return; }
+  if (!idArticulo) { alert('Elige qué bolsa salió.'); document.getElementById('op-articulo').focus(); return; }
+  const sinBolsa = idArticulo === '__ninguna__';
+  if (sinBolsa && !confirm('La bolsa no está en la lista.\n\nSe registra tu corrida pero NO entra al stock. Avisa al almacén para que la creen.\n\n¿Continuar?')) return;
+  const art = sinBolsa ? null : opArticuloPorId(idArticulo);
+  if (art && !confirm(`Entran al stock:\n\n${bolsas.toLocaleString('es-PE')} bolsas de\n${art.DESCRIPCION}\nCliente: ${String(art.CLIENTE || '').trim()}${opTextoPaquetes(art, bolsas)}\n\n¿Correcto?`)) return;
+  let observaciones = document.getElementById('op-observaciones').value.trim();
+  if (sinBolsa) observaciones = ('BOLSA NO ESTÁ EN CATÁLOGO (cliente ' + cliente + ')' + (observaciones ? ' · ' + observaciones : ''));
+
   const pct = (tuco / inicio) * 100;
   if (pct > MERMA_MAX_PCT &&
       !confirm(`La merma es ${pct.toFixed(1)}% (límite ${MERMA_MAX_PCT}%). ¿Cerrar la tarea de todos modos?`)) {
@@ -318,7 +337,9 @@ function terminarTarea() {
       peso_manga_inicio: inicio,
       peso_tuco: tuco,
       estado_final: document.getElementById('op-estado-final').value,
-      observaciones: document.getElementById('op-observaciones').value.trim()
+      observaciones,
+      id_articulo: sinBolsa ? '' : idArticulo,
+      operario: opNombre
     })
   })
     .then((r) => r.json())
@@ -328,8 +349,15 @@ function terminarTarea() {
         localStorage.setItem('prod_last_ancho', ancho);
         localStorage.setItem('prod_last_largo', largo);
         localStorage.setItem('prod_last_espesor', espesor);
+        localStorage.setItem('prod_last_cliente', cliente);
+        const st = res.stock;
+        const lineaStock = st && st.ok
+          ? `\n\n✔ Entraron al stock ${Number(st.bolsas).toLocaleString('es-PE')} bolsas de ${st.descripcion} (${st.cliente}) · ${st.idIngreso}`
+          : st && !st.ok
+            ? `\n\n⚠ La corrida se cerró, pero NO entró al stock: ${st.error}\nAvisa al almacén.`
+            : sinBolsa ? '\n\n⚠ No entró al stock (bolsa fuera del catálogo). Avisa al almacén.' : '';
         alert(`Tarea cerrada.\nPeso utilizado: ${opKg(res.pesoUtilizado).toFixed(2)} kg\nMerma: ${opKg(res.merma).toFixed(2)} kg (${Number(res.mermaPct).toFixed(1)}%)` +
-          (res.duracionMin !== '' && res.duracionMin != null ? `\nTiempo: ${opDuracionTexto(res.duracionMin)}` : ''));
+          (res.duracionMin !== '' && res.duracionMin != null ? `\nTiempo: ${opDuracionTexto(res.duracionMin)}` : '') + lineaStock);
         opTarea = null;
         detenerReloj();
         refrescarTarea(); // muestra la siguiente manga de su espacio
@@ -366,6 +394,7 @@ function renderHoy(lista) {
         <div class="op-item-info">
           <div class="op-item-titulo">${opEsc(p.idManga)} <span class="op-item-mat">${opEsc(p.idMaterial)}</span></div>
           <div class="op-item-sub">${Math.round((Number(p.millares) || 0) * 1000).toLocaleString('es-PE')} bolsas · ${opKg(p.pesoUtilizado).toFixed(2)} kg · ${opEsc(p.estadoFinal || '')}</div>
+          ${p.idArticulo ? `<div class="op-item-bolsa">→ ${opEsc((opArticuloPorId(p.idArticulo) || {}).DESCRIPCION || p.idArticulo)}${p.cliente ? ' · ' + opEsc(p.cliente) : ''}</div>` : ''}
         </div>
         <div class="op-item-tiempo">⏱ ${opDuracionTexto(p.duracionMin)}</div>
       </div>`).join('');
@@ -413,8 +442,154 @@ function soltarTarea() {
 function opCargarMateriales() {
   return fetch(`${API_URL}?action=materia_prima_stock&_=${Date.now()}`, { cache: 'no-store' })
     .then((r) => r.json())
-    .then((d) => { opMateriales = (Array.isArray(d) ? d : []).filter((m) => Number(m.nBovinas) > 0 && Number(m.stockActual) > 0); })
+    .then((d) => {
+      opMatTodos = Array.isArray(d) ? d : [];
+      opMateriales = opMatTodos.filter((m) => Number(m.nBovinas) > 0 && Number(m.stockActual) > 0);
+    })
     .catch(() => { opMateriales = []; });
+}
+
+/* ---------- Producto terminado: qué bolsa salió de la corrida ----------
+   El sellador elige primero el cliente y luego la bolsa de ese cliente. Arriba salen las bolsas
+   que coinciden con la manga (mismo color, ancho y espesor). Las bolsas entran directo al stock. */
+const opNorm = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
+const opNum = (x) => {
+  const s = String(x == null ? '' : x);
+  // Google Sheets convirtió algunos espesores en fecha ("1.8" → 1 de agosto): se recupera día.mes
+  const f = s.match(/^\d{4}-(\d{2})-(\d{2})T/);
+  if (f) return Number(Number(f[2]) + '.' + Number(f[1]));
+  return Number(s.replace(',', '.'));
+};
+
+function opArticuloPorId(id) {
+  return (opArticulos || []).find((a) => String(a.ID) === String(id)) || null;
+}
+
+// "NEGRA(33x0.9)(CF)(B)" / "NEGRO26.5X1(S/F)(B)" → { color:'NEGR', ancho:33, espesor:0.9, cf:'CF' }
+function opSpecMaterial(idMaterial) {
+  const m = opMatTodos.find((x) => String(x.id) === String(idMaterial));
+  const d = opNorm(m ? m.descripcion : '');
+  const color = (d.match(/^[A-Z]+/) || [''])[0].slice(0, 4);
+  const dims = d.match(/(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)/);
+  const cf = /S\s*\/?\s*F/.test(d) ? 'SF' : /C\s*\/?\s*F/.test(d) ? 'CF' : '';
+  return dims ? { color, ancho: Number(dims[1]), espesor: Number(dims[2]), cf } : null;
+}
+
+function opCoincide(a, spec) {
+  if (!spec) return false;
+  const cfArt = opNorm(a['C/F']).replace(/[^A-Z]/g, '');
+  return opNum(a.ANCHO) === spec.ancho && opNum(a.ESPESOR) === spec.espesor &&
+    (!spec.color || opNorm(a.DESCRIPCION).includes(spec.color)) &&
+    (!spec.cf || !cfArt || cfArt === spec.cf);
+}
+
+// Bolsas por paquete (x10, x100…), del campo PRESENTACION o del final de la descripción
+function opPorPaquete(a) {
+  const m = (opNorm(a.PRESENTACION) + ' ' + opNorm(a.DESCRIPCION)).match(/X\s?(\d+)\s*$/) || opNorm(a.PRESENTACION).match(/(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+function opTextoPaquetes(a, bolsas) {
+  const n = opPorPaquete(a);
+  if (!n || !bolsas) return '';
+  const paq = Math.floor(bolsas / n), resto = bolsas % n;
+  return `\n= ${paq.toLocaleString('es-PE')} paquetes x${n}${resto ? ` + ${resto} sueltas` : ''}`;
+}
+
+function opCargarArticulos() {
+  if (!opArticulos) {
+    try { opArticulos = JSON.parse(localStorage.getItem(OP_ART_CACHE) || 'null'); } catch (e) { opArticulos = null; }
+  }
+  return fetch(`${API_URL}?action=articulos&_=${Date.now()}`, { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((d) => {
+      if (!Array.isArray(d)) return;
+      opArticulos = d.filter((a) => a.ID !== '' && a.ID != null && opNorm(a.ESTADO) !== 'INACTIVO');
+      try { localStorage.setItem(OP_ART_CACHE, JSON.stringify(opArticulos)); } catch (e) {}
+    })
+    .catch(() => {});
+}
+
+let opSpecActual = null;
+function opPrepararBolsa(t) {
+  const selC = document.getElementById('op-cliente');
+  const selA = document.getElementById('op-articulo');
+  selA.innerHTML = '<option value="">— Primero elige el cliente —</option>';
+  selA.disabled = true;
+  document.getElementById('op-bolsa-info').innerHTML = '&nbsp;';
+  const pintar = () => {
+    if (!document.getElementById('op-cliente')) return;
+    opSpecActual = opSpecMaterial(t.idMaterial);
+    opPintarClientes();
+  };
+  if (opArticulos) pintar(); else selC.innerHTML = '<option value="">Cargando clientes…</option>';
+  Promise.all([opCargarArticulos(), opMatTodos.length ? null : opCargarMateriales()]).then(pintar);
+}
+
+function opPintarClientes() {
+  const selC = document.getElementById('op-cliente');
+  const previo = selC.value;
+  const porCliente = {};
+  (opArticulos || []).forEach((a) => {
+    const c = String(a.CLIENTE || '').trim() || 'SIN CLIENTE';
+    if (!porCliente[c]) porCliente[c] = { total: 0, coinciden: 0 };
+    porCliente[c].total++;
+    if (opCoincide(a, opSpecActual)) porCliente[c].coinciden++;
+  });
+  const nombres = Object.keys(porCliente).sort((a, b) => a.localeCompare(b, 'es'));
+  const conMedida = nombres.filter((c) => porCliente[c].coinciden);
+  const otros = nombres.filter((c) => !porCliente[c].coinciden);
+  const opt = (c) => `<option value="${opEsc(c)}">${opEsc(c)}${porCliente[c].coinciden ? ` (${porCliente[c].coinciden})` : ''}</option>`;
+  selC.innerHTML = '<option value="">— Elige el cliente —</option>' +
+    (conMedida.length ? `<optgroup label="Tienen bolsas de esta manga">${conMedida.map(opt).join('')}</optgroup>` : '') +
+    `<optgroup label="${conMedida.length ? 'Otros clientes' : 'Clientes'}">${otros.map(opt).join('')}</optgroup>`;
+  if (previo && porCliente[previo]) { selC.value = previo; opElegirCliente(); }
+}
+
+function opElegirCliente() {
+  const cliente = document.getElementById('op-cliente').value;
+  const selA = document.getElementById('op-articulo');
+  const artPrevio = selA.value;
+  document.getElementById('op-bolsa-info').innerHTML = '&nbsp;';
+  if (!cliente) { selA.innerHTML = '<option value="">— Primero elige el cliente —</option>'; selA.disabled = true; return; }
+  const delCliente = (opArticulos || []).filter((a) => (String(a.CLIENTE || '').trim() || 'SIN CLIENTE') === cliente);
+  const orden = (a, b) => (opNum(a.LITRAJE) || 0) - (opNum(b.LITRAJE) || 0) || String(a.DESCRIPCION).localeCompare(String(b.DESCRIPCION));
+  const coinciden = delCliente.filter((a) => opCoincide(a, opSpecActual)).sort(orden);
+  const otras = delCliente.filter((a) => !opCoincide(a, opSpecActual)).sort(orden);
+  const valido = (x) => x !== '' && x != null && !isNaN(opNum(x)) && opNum(x) > 0;
+  const medida = (a) => [a.ANCHO, a.LARGO].filter(valido).join('×') + (valido(a.ESPESOR) ? ' · ' + opNum(a.ESPESOR) : '');
+  const opt = (a) => `<option value="${opEsc(a.ID)}">${opEsc(a.DESCRIPCION)} — ${opEsc(medida(a))}</option>`;
+  selA.innerHTML = '<option value="">— Elige la bolsa —</option>' +
+    (coinciden.length ? `<optgroup label="Salen de esta manga">${coinciden.map(opt).join('')}</optgroup>` : '') +
+    (otras.length ? `<optgroup label="${coinciden.length ? 'Otras medidas de este cliente' : 'Bolsas de este cliente'}">${otras.map(opt).join('')}</optgroup>` : '') +
+    '<option value="__ninguna__">✖ No está en la lista</option>';
+  selA.disabled = false;
+  // Si se recargó la lista, se conserva lo que ya había elegido; si solo hay una bolsa que coincide, se propone
+  if (artPrevio && [...selA.options].some((o) => o.value === artPrevio)) { selA.value = artPrevio; opPintarInfoBolsa(); }
+  else if (coinciden.length === 1) { selA.value = String(coinciden[0].ID); opElegirArticulo(); }
+}
+
+function opElegirArticulo() {
+  const a = opArticuloPorId(document.getElementById('op-articulo').value);
+  if (a) {
+    // Las medidas de la bolsa elegida llenan los campos (el sellador ya no tiene que escribirlas)
+    const poner = (id, v) => { if (v !== '' && v != null && !isNaN(opNum(v))) document.getElementById(id).value = opNum(v); };
+    poner('op-litros', a.LITRAJE); poner('op-ancho', a.ANCHO); poner('op-largo', a.LARGO); poner('op-espesor', a.ESPESOR);
+  }
+  opPintarInfoBolsa();
+}
+
+function opPintarInfoBolsa() {
+  const info = document.getElementById('op-bolsa-info');
+  if (!info) return;
+  const id = document.getElementById('op-articulo').value;
+  const bolsas = Math.round(Number(document.getElementById('op-millares').value) || 0);
+  if (id === '__ninguna__') { info.innerHTML = '⚠ Se registra tu corrida pero <b style="color:#c62828">no entra al stock</b>. Avisa al almacén.'; return; }
+  const a = opArticuloPorId(id);
+  if (!a) { info.innerHTML = '&nbsp;'; return; }
+  const paq = opTextoPaquetes(a, bolsas).replace('\n= ', '');
+  info.innerHTML = bolsas > 0
+    ? `Entran al stock: <b>${bolsas.toLocaleString('es-PE')} bolsas</b>${paq ? ' (' + opEsc(paq) + ')' : ''} de ${opEsc(a.DESCRIPCION)}`
+    : `Bolsa elegida: <b>${opEsc(a.DESCRIPCION)}</b>. Ahora pon la cantidad de bolsas.`;
 }
 
 function opSugerir() {

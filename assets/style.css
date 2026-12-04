@@ -650,6 +650,11 @@ table.data-grid td{ border:1px solid var(--grid-line); padding:4px 6px; }
 .op-hoy-resumen > div{ background:#f3f5f8; border-radius:8px; padding:8px; text-align:center; display:flex; flex-direction:column; }
 .op-hoy-resumen span{ font-size:11px; color:#6b7480; text-transform:uppercase; letter-spacing:.3px; }
 .op-hoy-resumen b{ font-size:16px; color:#1d2733; }
+.op-bolsa-box{ background:#f0f6ff; border:2px solid #b9d3f5; border-radius:10px; padding:12px; margin-bottom:14px; }
+.op-bolsa-titulo{ font-size:16px; font-weight:700; color:#0a3d7a; margin-bottom:8px; }
+.op-bolsa-info{ font-size:13px; color:#38475a; margin-top:8px; min-height:18px; }
+.op-bolsa-info b{ color:#15803d; }
+.op-item-bolsa{ font-size:12px; color:#15803d; margin-top:2px; }
 @media (max-width: 560px){
   .op-item{ flex-wrap:wrap; }
   .op-item-btns{ width:100%; }

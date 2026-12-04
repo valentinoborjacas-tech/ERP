@@ -1054,7 +1054,8 @@ function getProduccion(idManga) {
       pesoUtilizado: p.PESO_UTILIZADO === '' ? '' : kg(p.PESO_UTILIZADO), estadoFinal: p.ESTADO_FINAL,
       idProduccion: p.ID_PRODUCCION || '', estadoProceso: p.ESTADO_PROCESO || '', observaciones: p.OBSERVACIONES || '',
       fechaFin: p.FECHA_FIN instanceof Date ? p.FECHA_FIN.toISOString() : (p.FECHA_FIN || ''),
-      duracionMin: p.DURACION_MIN === '' || p.DURACION_MIN == null ? '' : Number(p.DURACION_MIN)
+      duracionMin: p.DURACION_MIN === '' || p.DURACION_MIN == null ? '' : Number(p.DURACION_MIN),
+      idArticulo: p.ID_ARTICULO || '', cliente: p.CLIENTE || '', idIngreso: p.ID_INGRESO || ''
     };
   });
   return idManga ? resultado.filter(function (p) { return p.idManga === idManga; }) : resultado;
@@ -1425,6 +1426,18 @@ function terminarProduccion(data) {
   asegurarColumna(prodSheet, 'FECHA_FIN');
   asegurarColumna(prodSheet, 'DURACION_MIN');
 
+  // Bolsa (producto terminado) que salió de esta corrida: la elige el sellador y entra directo al stock.
+  // Se valida ANTES de cerrar nada, para no dejar la corrida cerrada con un producto inexistente.
+  const idArticulo = String(data.id_articulo || '').trim();
+  let articulo = null;
+  if (idArticulo) {
+    articulo = sheetToObjects(getSheet(SHEET_ARTICULOS)).find(function (a) { return String(a.ID) === idArticulo; });
+    if (!articulo) return { ok: false, error: 'La bolsa ' + idArticulo + ' no existe en el catálogo.' };
+    asegurarColumna(prodSheet, 'ID_ARTICULO');
+    asegurarColumna(prodSheet, 'CLIENTE');
+    asegurarColumna(prodSheet, 'ID_INGRESO');
+  }
+
   const filaProd = hit.getRow();
   const nCols = prodSheet.getLastColumn();
   const headers = prodSheet.getRange(1, 1, 1, nCols).getValues()[0].map(String);
@@ -1460,6 +1473,10 @@ function terminarProduccion(data) {
   set('ESTADO_PROCESO', 'Terminado');
   set('FECHA_FIN', fin);
   set('DURACION_MIN', duracionMin);
+  if (articulo) {
+    set('ID_ARTICULO', idArticulo);
+    set('CLIENTE', String(articulo.CLIENTE || '').trim());
+  }
   rowRange.setValues([row]);
 
   const bhit = bovSheet.createTextFinder(String(idManga)).matchEntireCell(true).findNext();
@@ -1478,9 +1495,34 @@ function terminarProduccion(data) {
     bovSheet.getRange(bhit.getRow(), 1, 1, bLast).setValues([bRow]);
   }
 
+  // Producto terminado: las bolsas selladas entran al stock (en bolsas, la misma unidad de las órdenes)
+  // como "Producción propia", en palets en piso "PISO-PRODUCCION", hasta que el almacén las ubique.
+  let stock = null;
+  const bolsas = Math.round((Number(data.millares) || 0) * 1000);
+  if (articulo && bolsas > 0) {
+    const operario = String(row[headers.indexOf('OPERARIO')] || data.operario || '').trim();
+    try {
+      const ing = ingresoMercaderia({
+        origen: 'Producción propia', documento: String(data.id_produccion) + ' · ' + operario,
+        observacion: 'Manga ' + idManga, usuario: operario,
+        lineas: [{ id_articulo: idArticulo, cantidad: bolsas, almacen: ALMACEN_PISO, referencia: 'PRODUCCION' }]
+      });
+      if (ing.ok) {
+        prodSheet.getRange(filaProd, headers.indexOf('ID_INGRESO') + 1).setValue(ing.idIngreso);
+        stock = { ok: true, idIngreso: ing.idIngreso, bolsas: bolsas, descripcion: articulo.DESCRIPCION || '',
+                  cliente: String(articulo.CLIENTE || '').trim(), ubicacion: ing.lineas[0].ubicacion };
+      } else {
+        stock = { ok: false, error: ing.error };
+      }
+    } catch (err) {
+      stock = { ok: false, error: String(err && err.message || err) };
+    }
+  }
+
   invalidarCacheStock();
   return {
     ok: true,
+    stock: stock,
     pesoUtilizado: pesoUtilizado,
     merma: pesoTuco,
     mermaPct: pesoInicio > 0 ? Math.round((pesoTuco / pesoInicio) * 1000) / 10 : 0,
