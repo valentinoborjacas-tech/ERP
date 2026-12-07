@@ -28,6 +28,12 @@
 
   <!-- PASO 1: Mis mangas (las que el operario ya llevó a su espacio) -->
   <div id="op-panel-iniciar">
+    <!-- PASO 0: tickets de fabricación asignados (corrida por pedido) -->
+    <div class="groupbox" id="op-tickets-box" style="margin-bottom:14px; display:none;">
+      <span class="groupbox-label">Mis tickets (lo que me mandaron a producir)</span>
+      <div id="op-tickets" class="op-lista"></div>
+    </div>
+
     <div class="groupbox" style="margin-bottom:14px;">
       <span class="groupbox-label">Mis mangas (en mi espacio)</span>
       <div id="op-mis-mangas" class="op-lista"><div class="op-vacio">Cargando…</div></div>
@@ -55,6 +61,18 @@
         <span id="op-act-detalle" style="font-size:13px; color:#555;"></span>
       </div>
       <div class="op-reloj" title="Tiempo desde que empezaste esta manga">⏱ <span id="op-act-tiempo">—</span></div>
+    </div>
+    <!-- Corrida de un ticket: la bolsa ya viene del ticket -->
+    <div class="op-ticket-box" id="op-ticket-box" style="display:none;">
+      <div class="op-bolsa-titulo" id="op-ticket-titulo">Ticket</div>
+      <div id="op-ticket-info" class="op-bolsa-info"></div>
+      <div id="op-ticket-pres-wrap" style="display:none; margin-top:8px;">
+        <label class="field-label">¿Cómo la empacas? <span class="required-mark">*</span></label>
+        <div class="op-pres" id="op-ticket-pres">
+          <button type="button" class="btn-classic" data-pres="10">x10</button>
+          <button type="button" class="btn-classic" data-pres="100">x100</button>
+        </div>
+      </div>
     </div>
     <!-- Producto terminado: qué bolsa salió de esta corrida (entra directo al stock) -->
     <div class="op-bolsa-box" id="op-bolsa-box" style="display:none;">

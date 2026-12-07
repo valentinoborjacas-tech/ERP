@@ -57,6 +57,8 @@ function doGet(e) {
   if (action === 'bovinas') return jsonResponse(getBovinas(e.parameter.id_material));
   if (action === 'produccion') return jsonResponse(getProduccion(e.parameter.id_manga));
   if (action === 'mis_mangas') return jsonResponse(getMisMangas(e.parameter.operario));
+  if (action === 'ticket_calculo') return jsonResponse(calcularAlcanceTicket(e.parameter.id_articulo, e.parameter.id_material,
+    e.parameter.millares, String(e.parameter.mangas || '').split(',').filter(Boolean), e.parameter.operario, e.parameter.excluir_ticket));
   return jsonResponse({ error: 'Acción GET no reconocida: ' + action });
 }
 
@@ -68,7 +70,7 @@ function doPost(e) {
     if (data.action === 'ingreso_mercaderia') return jsonResponse(ingresoMercaderia(data));
     if (data.action === 'crear_articulo') return jsonResponse(crearArticulo(data));
     if (data.action === 'nuevo_ticket') return jsonResponse(nuevoTicket(data));
-    if (data.action === 'eliminar_ticket') return jsonResponse(eliminarTicket(data.numero));
+    if (data.action === 'eliminar_ticket') return jsonResponse(eliminarTicket(data.numero, data.usuario));
     if (data.action === 'actualizar_ticket') return jsonResponse(actualizarTicket(data));
     if (data.action === 'crear_orden') return jsonResponse(crearOrden(data));
     if (data.action === 'despachar_orden') return jsonResponse(despacharOrden(data));
@@ -1055,7 +1057,8 @@ function getProduccion(idManga) {
       idProduccion: p.ID_PRODUCCION || '', estadoProceso: p.ESTADO_PROCESO || '', observaciones: p.OBSERVACIONES || '',
       fechaFin: p.FECHA_FIN instanceof Date ? p.FECHA_FIN.toISOString() : (p.FECHA_FIN || ''),
       duracionMin: p.DURACION_MIN === '' || p.DURACION_MIN == null ? '' : Number(p.DURACION_MIN),
-      idArticulo: p.ID_ARTICULO || '', cliente: p.CLIENTE || '', idIngreso: p.ID_INGRESO || '', empaque: p.EMPAQUE || ''
+      idArticulo: p.ID_ARTICULO || '', cliente: p.CLIENTE || '', idIngreso: p.ID_INGRESO || '', empaque: p.EMPAQUE || '',
+      idTicket: p.ID_TICKET || ''
     };
   });
   return idManga ? resultado.filter(function (p) { return p.idManga === idManga; }) : resultado;
@@ -1399,6 +1402,15 @@ function iniciarProduccion(data) {
     });
     if (enCurso) return { ok: false, error: 'Ya tienes la manga ' + enCurso.ID_MANGA + ' en proceso. Termínala o suéltala primero.' };
 
+    // Corrida por pedido: si la manga es de un ticket abierto del sellador, la corrida queda ligada a él
+    let ticket = null;
+    if (data.id_ticket) {
+      ticket = ticketsAbiertos().find(function (t) { return String(t.NUMERO) === String(data.id_ticket); }) || null;
+      if (!ticket) return { ok: false, error: 'El ticket ' + data.id_ticket + ' ya no está abierto.' };
+    } else {
+      ticket = ticketDeManga(data.id_manga, operario);
+    }
+
     bovSheet.getRange(fila, colEstado + 1).setValue('En proceso');
 
     const idProduccion = 'PROD-' + Date.now();
@@ -1407,9 +1419,15 @@ function iniciarProduccion(data) {
       data.litros || '', data.ancho || '', data.largo || '', data.espesor || '', data.millares || '',
       '', '', '', '', row[colMaterial], idProduccion, 'En proceso'
     ]);
+    if (ticket) {
+      const cTicket = asegurarColumna(prodSheet, 'ID_TICKET');
+      prodSheet.getRange(prodSheet.getLastRow(), cTicket).setValue(ticket.NUMERO);
+      if (String(ticket.ESTADO) === 'PENDIENTE') ponerEstadoTicket(ticket.NUMERO, 'EN PROCESO');
+    }
 
     invalidarCacheStock();
-    return { ok: true, idProduccion: idProduccion };
+    return { ok: true, idProduccion: idProduccion, idTicket: ticket ? ticket.NUMERO : '',
+             ticket: ticket ? { numero: ticket.NUMERO, idArticulo: String(ticket.ID_ARTICULO), descripcion: ticket.DESCRIPCION, cliente: ticket.CLIENTE } : null };
   } finally {
     lock.releaseLock();
   }
@@ -1426,9 +1444,16 @@ function terminarProduccion(data) {
   asegurarColumna(prodSheet, 'FECHA_FIN');
   asegurarColumna(prodSheet, 'DURACION_MIN');
 
+  // Corrida de un ticket: la bolsa es la del ticket (el sellador no tiene que elegirla)
+  const headersTk = prodSheet.getRange(1, 1, 1, prodSheet.getLastColumn()).getValues()[0].map(String);
+  const cTk = headersTk.indexOf('ID_TICKET');
+  const idTicket = cTk !== -1 ? String(prodSheet.getRange(hit.getRow(), cTk + 1).getValue() || '').trim() : '';
+  let ticketRow = null;
+  if (idTicket) ticketRow = sheetToObjects(getHojaTickets()).find(function (t) { return String(t.NUMERO) === idTicket; }) || null;
+
   // Bolsa (producto terminado) que salió de esta corrida: la elige el sellador y entra directo al stock.
   // Se valida ANTES de cerrar nada, para no dejar la corrida cerrada con un producto inexistente.
-  const idArticulo = String(data.id_articulo || '').trim();
+  const idArticulo = String(data.id_articulo || (ticketRow ? ticketRow.ID_ARTICULO : '') || '').trim();
   let articulo = null;
   if (idArticulo) {
     articulo = sheetToObjects(getSheet(SHEET_ARTICULOS)).find(function (a) { return String(a.ID) === idArticulo; });
@@ -1508,7 +1533,7 @@ function terminarProduccion(data) {
     try {
       const ing = ingresoMercaderia({
         origen: 'Producción propia', documento: String(data.id_produccion) + ' · ' + operario,
-        observacion: 'Manga ' + idManga + (empaque ? ' · empacado ' + empaque : ''), usuario: operario,
+        observacion: 'Manga ' + idManga + (idTicket ? ' · Ticket ' + idTicket : '') + (empaque ? ' · empacado ' + empaque : ''), usuario: operario,
         lineas: [{ id_articulo: idArticulo, cantidad: bolsas, almacen: ALMACEN_PISO, referencia: 'PRODUCCION' }]
       });
       if (ing.ok) {
@@ -1523,9 +1548,16 @@ function terminarProduccion(data) {
     }
   }
 
+  // Avance del ticket (y se completa solo si ya llegó a lo pedido)
+  let ticket = null;
+  if (idTicket) {
+    try { ticket = actualizarAvanceTicket(idTicket); } catch (err) { ticket = { numero: idTicket, error: String(err && err.message || err) }; }
+  }
+
   invalidarCacheStock();
   return {
     ok: true,
+    ticket: ticket,
     stock: stock,
     pesoUtilizado: pesoUtilizado,
     merma: pesoTuco,
@@ -1773,4 +1805,486 @@ function asignarZona(data) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ====== TICKETS DE FABRICACIÓN (corrida por pedido) ======
+   Un ticket dice: qué bolsa (ID del catálogo, que ya trae el cliente), cuántos millares,
+   con qué mangas y qué sellador. Al crearlo:
+     - el sistema calcula cuántos kg por millar gasta esa bolsa según las últimas corridas
+       y avisa si las mangas elegidas (o todo el stock del material) no alcanzan;
+     - las mangas quedan reservadas a nombre del sellador.
+   El sellador lo inicia desde su pantalla: cada corrida queda ligada al ticket (ID_TICKET en
+   PRODUCCION), lo producido entra al stock como esa bolsa y suma al avance. El ticket se
+   completa solo al llegar a lo pedido (con la misma tolerancia que las órdenes). */
+const TICKET_HEADERS = ['NUMERO', 'FECHA', 'ID_ARTICULO', 'DESCRIPCION', 'CLIENTE', 'ID_MATERIAL', 'MANGAS',
+  'MILLARES_PEDIDOS', 'OPERARIO', 'FECHA_LIMITE', 'ORDEN', 'ESTADO', 'CREADO_POR', 'OBSERVACION',
+  'KG_POR_MILLAR', 'FECHA_CIERRE', 'NOTA_CIERRE'];
+const TICKET_ESTADOS_ABIERTOS = ['PENDIENTE', 'EN PROCESO'];
+const TICKET_MAX_CORRIDAS_CALCULO = 10; // últimas corridas que se usan para el rendimiento
+
+function getHojaTickets() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sh = ss.getSheetByName('TICKETS');
+  if (!sh) {
+    sh = ss.insertSheet('TICKETS');
+    sh.appendRow(TICKET_HEADERS);
+    sh.setFrozenRows(1);
+  }
+  TICKET_HEADERS.forEach(function (h) { asegurarColumna(sh, h); });
+  return sh;
+}
+
+function numTk(x) {
+  const n = Number(String(x == null ? '' : x).replace(',', '.'));
+  return isNaN(n) ? 0 : n;
+}
+function mediana(arr) {
+  const a = arr.filter(function (x) { return isFinite(x) && x > 0; }).sort(function (x, y) { return x - y; });
+  if (!a.length) return 0;
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+function listaMangas(v) {
+  return String(v || '').split(/[,\s]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+}
+function fechaIso(v) { return v instanceof Date ? v.toISOString() : (v || ''); }
+
+// Corridas terminadas con datos útiles para calcular rendimiento, de la más nueva a la más antigua
+function corridasParaRendimiento(produccion) {
+  return produccion
+    .filter(function (p) {
+      return String(p.ESTADO_PROCESO) === 'Terminado' && numTk(p.MILLARES) > 0 && numTk(p.PESO_UTILIZADO) > 0;
+    })
+    .sort(function (a, b) {
+      const fa = a.FECHA_FIN instanceof Date ? a.FECHA_FIN : a['FECHA/HORA'];
+      const fb = b.FECHA_FIN instanceof Date ? b.FECHA_FIN : b['FECHA/HORA'];
+      return (fb instanceof Date ? fb.getTime() : 0) - (fa instanceof Date ? fa.getTime() : 0);
+    });
+}
+
+/**
+ * Cuántos kg de manga se gastan por millar de una bolsa, con las últimas corridas:
+ *  1) corridas de ESA misma bolsa (lo más exacto);
+ *  2) si no hay, corridas del mismo material, ajustadas al largo de la bolsa
+ *     (mismo material = mismo ancho y espesor; el peso por bolsa va en proporción al largo).
+ * También devuelve la merma típica (tuco / peso de la manga) de esas corridas.
+ */
+function rendimientoBolsa(idArticulo, idMaterial, produccion, articulo) {
+  const corridas = corridasParaRendimiento(produccion);
+  const largoArt = articulo ? numTk(articulo.LARGO) : 0;
+  let usadas = corridas.filter(function (p) { return String(p.ID_ARTICULO || '') === String(idArticulo); })
+    .slice(0, TICKET_MAX_CORRIDAS_CALCULO);
+  let base = 'misma bolsa';
+  let kgPorMillar = mediana(usadas.map(function (p) { return numTk(p.PESO_UTILIZADO) / numTk(p.MILLARES); }));
+
+  if (!kgPorMillar && idMaterial && largoArt > 0) {
+    usadas = corridas.filter(function (p) { return String(p.ID_MATERIAL) === String(idMaterial) && numTk(p.LARGO) > 0; })
+      .slice(0, TICKET_MAX_CORRIDAS_CALCULO);
+    const porCm = mediana(usadas.map(function (p) { return numTk(p.PESO_UTILIZADO) / (numTk(p.MILLARES) * numTk(p.LARGO)); }));
+    kgPorMillar = porCm * largoArt;
+    base = 'mismo material, ajustado al largo ' + largoArt;
+  }
+  const merma = mediana(usadas.map(function (p) {
+    const ini = numTk(p.PESO_MANGA_INICIO);
+    return ini > 0 ? numTk(p.PESO_TUCO) / ini : 0;
+  })) || 0;
+
+  // Materiales con los que ya se hizo esta bolsa (para sugerir la manga)
+  const porMaterial = {};
+  corridas.forEach(function (p) {
+    if (String(p.ID_ARTICULO || '') === String(idArticulo) && p.ID_MATERIAL) {
+      porMaterial[p.ID_MATERIAL] = (porMaterial[p.ID_MATERIAL] || 0) + 1;
+    }
+  });
+  return {
+    kgPorMillar: kgPorMillar ? Math.round(kgPorMillar * 1000) / 1000 : 0,
+    base: kgPorMillar ? base : '',
+    nCorridas: kgPorMillar ? usadas.length : 0,
+    mermaPct: Math.round(merma * 1000) / 10,
+    materialesUsados: Object.keys(porMaterial).map(function (m) { return { id: m, corridas: porMaterial[m] }; })
+      .sort(function (a, b) { return b.corridas - a.corridas; }),
+    ultimas: kgPorMillar ? usadas.slice(0, 5).map(function (p) {
+      return { fecha: fechaIso(p.FECHA_FIN || p['FECHA/HORA']), idManga: p.ID_MANGA, operario: p.OPERARIO,
+               millares: millaresRedondo(p.MILLARES), kg: kg(p.PESO_UTILIZADO), largo: numTk(p.LARGO) };
+    }) : []
+  };
+}
+
+/**
+ * ¿Alcanzan las mangas para lo pedido? Compara los millares pedidos con:
+ *  - lo que rinden las mangas elegidas (peso actual menos la merma típica);
+ *  - lo que rinde TODO el stock disponible de ese material.
+ * veredicto: 'alcanza' | 'faltan_en_ticket' (agrega mangas: hay en stock) | 'no_alcanza' (no hay mangas suficientes)
+ *            | 'sin_historial' (no hay corridas para calcular)
+ */
+function calcularAlcanceTicket(idArticulo, idMaterial, millares, mangasIds, operario, excluirTicket) {
+  idArticulo = String(idArticulo || '').trim();
+  const pedido = numTk(millares);
+  const articulo = sheetToObjects(getSheet(SHEET_ARTICULOS)).find(function (a) { return String(a.ID) === idArticulo; });
+  if (!articulo) return { ok: false, error: 'La bolsa ' + idArticulo + ' no existe en el catálogo.' };
+
+  const bovinas = sheetToObjects(getSheet(SHEET_BOVINAS));
+  const elegidas = (mangasIds || []).map(String);
+  // El material sale de las mangas elegidas si no se indicó
+  if (!idMaterial && elegidas.length) {
+    const b0 = bovinas.find(function (b) { return String(b.ID_BOVINA) === elegidas[0]; });
+    if (b0) idMaterial = b0.ID_MATERIAL;
+  }
+  idMaterial = String(idMaterial || '').trim();
+  const r = rendimientoBolsa(idArticulo, idMaterial, sheetToObjects(getSheet(SHEET_PRODUCCION)), articulo);
+  const factorUtil = 1 - Math.min(r.mermaPct, 50) / 100;
+  const op = String(operario || '').trim().toUpperCase();
+
+  // Mangas comprometidas en otros tickets abiertos (no cuentan como disponibles)
+  const enOtrosTickets = {};
+  ticketsAbiertos().forEach(function (t) {
+    if (excluirTicket && t.NUMERO === excluirTicket) return;
+    listaMangas(t.MANGAS).forEach(function (m) { enOtrosTickets[m] = t.NUMERO; });
+  });
+
+  const problemas = [];
+  let kgElegidas = 0;
+  const detalleElegidas = elegidas.map(function (id) {
+    const b = bovinas.find(function (x) { return String(x.ID_BOVINA) === id; });
+    if (!b) { problemas.push(id + ': no existe'); return { id: id, kg: 0, estado: 'No existe' }; }
+    const est = String(b.ESTADO);
+    const res = String(b.RESERVADA_POR || '').trim();
+    if (idMaterial && String(b.ID_MATERIAL) !== idMaterial) problemas.push(id + ' es de otro material (' + b.ID_MATERIAL + ')');
+    if (['Eliminado', 'Faltante', 'Agotada'].indexOf(est) !== -1 || !(numTk(b.PESO_ACTUAL) > 0)) problemas.push(id + ': ya no tiene peso o no existe físicamente');
+    if (est === 'Reservada' && res.toUpperCase() !== op) problemas.push(id + ': está reservada por ' + res);
+    if (est === 'En proceso') problemas.push(id + ': está en máquina ahora');
+    if (enOtrosTickets[id]) problemas.push(id + ': ya está en el ticket ' + enOtrosTickets[id]);
+    kgElegidas += numTk(b.PESO_ACTUAL);
+    return { id: id, kg: kg(b.PESO_ACTUAL), estado: est, reservadaPor: res };
+  });
+
+  // Stock libre del material (sin contar las elegidas ni las de otros tickets)
+  let kgLibre = 0, nLibre = 0;
+  bovinas.forEach(function (b) {
+    const id = String(b.ID_BOVINA);
+    if (String(b.ID_MATERIAL) !== idMaterial || elegidas.indexOf(id) !== -1 || enOtrosTickets[id]) return;
+    if (String(b.ESTADO) !== 'Disponible' || !(numTk(b.PESO_ACTUAL) > 0)) return;
+    kgLibre += numTk(b.PESO_ACTUAL); nLibre++;
+  });
+
+  const kpm = r.kgPorMillar;
+  const millaresElegidas = kpm ? (kgElegidas * factorUtil) / kpm : 0;
+  const millaresLibres = kpm ? (kgLibre * factorUtil) / kpm : 0;
+  const kgNecesarios = kpm ? (pedido * kpm) / factorUtil : 0;
+  let veredicto, mensaje;
+  if (!kpm) {
+    veredicto = 'sin_historial';
+    mensaje = 'No hay corridas anteriores de esta bolsa ni de este material para calcular cuánto rinde la manga. Revisa a ojo que alcance.';
+  } else if (millaresElegidas + 1e-9 >= pedido) {
+    veredicto = 'alcanza';
+    mensaje = 'Las mangas elegidas alcanzan: rinden ≈ ' + redondear1(millaresElegidas) + ' millares para ' + redondear1(pedido) + ' pedidos.';
+  } else if (millaresElegidas + millaresLibres + 1e-9 >= pedido) {
+    veredicto = 'faltan_en_ticket';
+    mensaje = 'Las mangas elegidas NO alcanzan: rinden ≈ ' + redondear1(millaresElegidas) + ' de ' + redondear1(pedido) +
+      ' millares. Faltan ≈ ' + kg(kgNecesarios - kgElegidas) + ' kg: agrega más mangas (hay ' + nLibre + ' disponibles de ' + idMaterial + ').';
+  } else {
+    veredicto = 'no_alcanza';
+    mensaje = 'NO HAY SUFICIENTES MANGAS: con las elegidas y todo el stock libre de ' + idMaterial + ' salen ≈ ' +
+      redondear1(millaresElegidas + millaresLibres) + ' de ' + redondear1(pedido) + ' millares. Faltan ≈ ' +
+      kg(kgNecesarios - kgElegidas - kgLibre) + ' kg de material.';
+  }
+  return {
+    ok: true, veredicto: veredicto, mensaje: mensaje, problemas: problemas,
+    articulo: { id: idArticulo, descripcion: articulo.DESCRIPCION || '', cliente: String(articulo.CLIENTE || '').trim(), largo: numTk(articulo.LARGO) },
+    idMaterial: idMaterial, rendimiento: r,
+    millaresPedidos: pedido, kgNecesarios: kg(kgNecesarios),
+    mangas: detalleElegidas, kgElegidas: kg(kgElegidas), millaresElegidas: redondear1(millaresElegidas),
+    stockLibre: { kg: kg(kgLibre), mangas: nLibre, millares: redondear1(millaresLibres) }
+  };
+}
+function redondear1(x) { return Math.round((Number(x) || 0) * 10) / 10; }
+
+function ticketsAbiertos() {
+  return sheetToObjects(getHojaTickets()).filter(function (t) {
+    return t.NUMERO && TICKET_ESTADOS_ABIERTOS.indexOf(String(t.ESTADO)) !== -1;
+  });
+}
+
+// Lista de tickets con su avance (lo producido sale de las corridas ligadas en PRODUCCION)
+function getTicketsData(operario) {
+  const tickets = sheetToObjects(getHojaTickets()).filter(function (t) { return t.NUMERO; });
+  const produccion = sheetToObjects(getSheet(SHEET_PRODUCCION));
+  const bovinas = sheetToObjects(getSheet(SHEET_BOVINAS));
+  const pesoBov = {};
+  bovinas.forEach(function (b) { pesoBov[String(b.ID_BOVINA)] = { kg: kg(b.PESO_ACTUAL), estado: String(b.ESTADO), reservadaPor: String(b.RESERVADA_POR || '') }; });
+  const tol = toleranciaOrdenes();
+  const op = String(operario || '').trim().toUpperCase();
+
+  return tickets
+    .filter(function (t) { return !op || String(t.OPERARIO || '').trim().toUpperCase() === op; })
+    .map(function (t) {
+      const corridas = produccion.filter(function (p) { return String(p.ID_TICKET || '') === String(t.NUMERO); });
+      const terminadas = corridas.filter(function (p) { return String(p.ESTADO_PROCESO) === 'Terminado'; });
+      const enCurso = corridas.find(function (p) { return String(p.ESTADO_PROCESO) === 'En proceso'; });
+      const producidos = terminadas.reduce(function (s, p) { return s + numTk(p.MILLARES); }, 0);
+      const pedidos = numTk(t.MILLARES_PEDIDOS);
+      return {
+        numero: t.NUMERO, fecha: fechaIso(t.FECHA), idArticulo: String(t.ID_ARTICULO || ''), descripcion: t.DESCRIPCION || '',
+        cliente: t.CLIENTE || '', idMaterial: t.ID_MATERIAL || '',
+        mangas: listaMangas(t.MANGAS).map(function (m) { return Object.assign({ id: m }, pesoBov[m] || { kg: 0, estado: 'No existe' }); }),
+        millaresPedidos: pedidos, millaresProducidos: millaresRedondo(producidos),
+        faltan: millaresRedondo(Math.max(pedidos - producidos, 0)),
+        minimo: Math.round(pedidos * (1 - tol) * 1000) / 1000,
+        operario: t.OPERARIO || '', fechaLimite: t.FECHA_LIMITE instanceof Date
+          ? Utilities.formatDate(t.FECHA_LIMITE, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(t.FECHA_LIMITE || ''),
+        orden: t.ORDEN || '', estado: String(t.ESTADO || 'PENDIENTE'), creadoPor: t.CREADO_POR || '', observacion: t.OBSERVACION || '',
+        kgPorMillar: numTk(t.KG_POR_MILLAR), fechaCierre: fechaIso(t.FECHA_CIERRE), notaCierre: t.NOTA_CIERRE || '',
+        nCorridas: terminadas.length,
+        enCurso: enCurso ? { operario: enCurso.OPERARIO, idManga: enCurso.ID_MANGA, desde: fechaIso(enCurso['FECHA/HORA']) } : null
+      };
+    })
+    .sort(function (a, b) {
+      const abA = TICKET_ESTADOS_ABIERTOS.indexOf(a.estado) !== -1 ? 0 : 1;
+      const abB = TICKET_ESTADOS_ABIERTOS.indexOf(b.estado) !== -1 ? 0 : 1;
+      if (abA !== abB) return abA - abB;
+      return String(a.fechaLimite || '9999').localeCompare(String(b.fechaLimite || '9999')) || String(b.numero).localeCompare(String(a.numero));
+    });
+}
+
+// Reserva las mangas a nombre del sellador (sin tomar el candado: quien llama ya lo tiene)
+function reservarMangasParaTicket(ids, operario) {
+  const sh = getSheet(SHEET_BOVINAS);
+  const cRes = asegurarColumna(sh, 'RESERVADA_POR') - 1;
+  const cFec = asegurarColumna(sh, 'FECHA_RESERVA') - 1;
+  const values = sh.getDataRange().getValues();
+  const h = values[0].map(String);
+  const cId = h.indexOf('ID_BOVINA'), cEst = h.indexOf('ESTADO');
+  const ahora = new Date();
+  ids.forEach(function (id) {
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][cId]) !== id) continue;
+      if (String(values[i][cEst]) === 'Disponible') {
+        sh.getRange(i + 1, cEst + 1).setValue('Reservada');
+        sh.getRange(i + 1, cRes + 1).setValue(operario);
+        sh.getRange(i + 1, cFec + 1).setValue(ahora);
+      }
+      break;
+    }
+  });
+}
+
+// Devuelve al almacén las mangas del ticket que siguen reservadas (y no están en máquina)
+function liberarMangasDeTicket(ids, operario) {
+  const sh = getSheet(SHEET_BOVINAS);
+  const values = sh.getDataRange().getValues();
+  const h = values[0].map(String);
+  const cId = h.indexOf('ID_BOVINA'), cEst = h.indexOf('ESTADO'), cRes = h.indexOf('RESERVADA_POR'), cFec = h.indexOf('FECHA_RESERVA');
+  let n = 0;
+  ids.forEach(function (id) {
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][cId]) !== id) continue;
+      const res = cRes !== -1 ? String(values[i][cRes] || '').trim().toUpperCase() : '';
+      if (String(values[i][cEst]) === 'Reservada' && res === String(operario || '').trim().toUpperCase()) {
+        sh.getRange(i + 1, cEst + 1).setValue('Disponible');
+        sh.getRange(i + 1, cRes + 1).setValue('');
+        if (cFec !== -1) sh.getRange(i + 1, cFec + 1).setValue('');
+        n++;
+      }
+      break;
+    }
+  });
+  return n;
+}
+
+/**
+ * Crea un ticket. data: { id_articulo, millares, mangas:[...], operario, fecha_limite, orden, observacion,
+ *                         usuario, confirmado }
+ * Si las mangas no alcanzan, devuelve { ok:false, requiereConfirmar:true, advertencia } y no crea nada,
+ * salvo que venga confirmado:true (el usuario vio la advertencia y decidió crearlo igual).
+ */
+function nuevoTicket(data) {
+  const idArticulo = String(data.id_articulo || '').trim();
+  const millares = numTk(data.millares);
+  const operario = String(data.operario || '').trim().toUpperCase();
+  const mangas = (Array.isArray(data.mangas) ? data.mangas : listaMangas(data.mangas)).map(String).filter(Boolean);
+  if (!idArticulo) return { ok: false, error: 'Elige la bolsa a producir.' };
+  if (!(millares > 0)) return { ok: false, error: 'Indica cuántos millares.' };
+  if (!operario) return { ok: false, error: 'Elige el sellador.' };
+  if (!mangas.length) return { ok: false, error: 'Elige al menos una manga.' };
+  if (mangas.length > 30) return { ok: false, error: 'Máximo 30 mangas por ticket.' };
+  const fechaLimite = String(data.fecha_limite || '').trim();
+  if (fechaLimite && !/^\d{4}-\d{2}-\d{2}$/.test(fechaLimite)) return { ok: false, error: 'Fecha límite inválida.' };
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const calc = calcularAlcanceTicket(idArticulo, '', millares, mangas, operario);
+    if (!calc.ok) return calc;
+    if (calc.problemas.length) return { ok: false, error: 'Revisa las mangas:\n' + calc.problemas.join('\n') };
+    const materiales = {};
+    sheetToObjects(getSheet(SHEET_BOVINAS)).forEach(function (b) { if (mangas.indexOf(String(b.ID_BOVINA)) !== -1) materiales[b.ID_MATERIAL] = true; });
+    if (Object.keys(materiales).length > 1) return { ok: false, error: 'Todas las mangas del ticket deben ser del mismo material.' };
+    if (calc.veredicto !== 'alcanza' && data.confirmado !== true) {
+      return { ok: false, requiereConfirmar: true, advertencia: calc.mensaje, calculo: calc };
+    }
+
+    const sh = getHojaTickets();
+    const numero = siguienteNumero(sh, 'NUMERO', 'TK-');
+    const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+    const fila = new Array(headers.length).fill('');
+    const put = function (h, v) { const c = headers.indexOf(h); if (c !== -1) fila[c] = v; };
+    put('NUMERO', numero); put('FECHA', new Date()); put('ID_ARTICULO', idArticulo);
+    put('DESCRIPCION', calc.articulo.descripcion); put('CLIENTE', calc.articulo.cliente);
+    put('ID_MATERIAL', calc.idMaterial); put('MANGAS', mangas.join(', ')); put('MILLARES_PEDIDOS', millares);
+    put('OPERARIO', operario); put('FECHA_LIMITE', fechaLimite); put('ORDEN', String(data.orden || '').trim());
+    put('ESTADO', 'PENDIENTE'); put('CREADO_POR', String(data.usuario || '').trim());
+    put('OBSERVACION', String(data.observacion || '').trim().slice(0, 300) +
+      (calc.veredicto !== 'alcanza' ? (data.observacion ? ' · ' : '') + 'Creado con advertencia: ' + calc.mensaje : ''));
+    put('KG_POR_MILLAR', calc.rendimiento.kgPorMillar || '');
+    sh.appendRow(fila);
+    reservarMangasParaTicket(mangas, operario);
+    invalidarCacheStock();
+    return { ok: true, numero: numero, calculo: calc };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Cambios a un ticket. data: { numero, accion, usuario, ... }
+ *  - agregar_mangas: { mangas:[...] }  → las suma al ticket y las reserva al sellador
+ *  - cerrar: { nota }                  → lo da por terminado aunque falte (devuelve las mangas sin usar)
+ *  - cancelar: { nota }                → lo anula (devuelve las mangas sin usar)
+ *  - reabrir                           → vuelve a PENDIENTE / EN PROCESO
+ *  - cambiar_sellador: { operario }    → pasa el ticket (y sus mangas reservadas) a otro sellador
+ */
+function actualizarTicket(data) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getHojaTickets();
+    const values = sh.getDataRange().getValues();
+    const h = values[0].map(String);
+    const c = function (n) { return h.indexOf(n); };
+    let i = -1;
+    for (let k = 1; k < values.length; k++) { if (String(values[k][c('NUMERO')]) === String(data.numero)) { i = k; break; } }
+    if (i === -1) return { ok: false, error: 'No se encontró el ticket ' + data.numero };
+    const fila = values[i];
+    const estado = String(fila[c('ESTADO')]);
+    const abierto = TICKET_ESTADOS_ABIERTOS.indexOf(estado) !== -1;
+    const operario = String(fila[c('OPERARIO')] || '').trim().toUpperCase();
+    const mangas = listaMangas(fila[c('MANGAS')]);
+    const set = function (n, v) { sh.getRange(i + 1, c(n) + 1).setValue(v); };
+    const enCurso = sheetToObjects(getSheet(SHEET_PRODUCCION)).some(function (p) {
+      return String(p.ID_TICKET || '') === String(data.numero) && String(p.ESTADO_PROCESO) === 'En proceso';
+    });
+
+    if (data.accion === 'agregar_mangas') {
+      if (!abierto) return { ok: false, error: 'El ticket está ' + estado.toLowerCase() + '.' };
+      const nuevas = (Array.isArray(data.mangas) ? data.mangas : listaMangas(data.mangas)).map(String).filter(function (m) { return m && mangas.indexOf(m) === -1; });
+      if (!nuevas.length) return { ok: false, error: 'Elige mangas nuevas para agregar.' };
+      const calc = calcularAlcanceTicket(fila[c('ID_ARTICULO')], fila[c('ID_MATERIAL')], 0, nuevas, operario, String(data.numero));
+      if (!calc.ok) return calc;
+      if (calc.problemas.length) return { ok: false, error: 'Revisa las mangas:\n' + calc.problemas.join('\n') };
+      set('MANGAS', mangas.concat(nuevas).join(', '));
+      reservarMangasParaTicket(nuevas, operario);
+      invalidarCacheStock();
+      return { ok: true, agregadas: nuevas.length };
+    }
+    if (data.accion === 'cerrar' || data.accion === 'cancelar') {
+      if (!abierto) return { ok: false, error: 'El ticket ya está ' + estado.toLowerCase() + '.' };
+      if (enCurso) return { ok: false, error: 'Hay una corrida de este ticket en máquina. Que el sellador la termine primero.' };
+      set('ESTADO', data.accion === 'cerrar' ? 'COMPLETADO' : 'CANCELADO');
+      set('FECHA_CIERRE', new Date());
+      set('NOTA_CIERRE', (data.accion === 'cerrar' ? 'Cerrado a mano' : 'Cancelado') + (data.usuario ? ' por ' + data.usuario : '') +
+        (data.nota ? ': ' + String(data.nota).slice(0, 200) : ''));
+      const devueltas = liberarMangasDeTicket(mangas, operario);
+      invalidarCacheStock();
+      return { ok: true, mangasDevueltas: devueltas };
+    }
+    if (data.accion === 'reabrir') {
+      if (abierto) return { ok: false, error: 'El ticket ya está abierto.' };
+      const hubo = sheetToObjects(getSheet(SHEET_PRODUCCION)).some(function (p) { return String(p.ID_TICKET || '') === String(data.numero); });
+      set('ESTADO', hubo ? 'EN PROCESO' : 'PENDIENTE');
+      set('FECHA_CIERRE', ''); set('NOTA_CIERRE', '');
+      reservarMangasParaTicket(mangas, operario);
+      invalidarCacheStock();
+      return { ok: true };
+    }
+    if (data.accion === 'cambiar_sellador') {
+      const nuevo = String(data.operario || '').trim().toUpperCase();
+      if (!nuevo) return { ok: false, error: 'Elige el sellador.' };
+      if (!abierto) return { ok: false, error: 'El ticket está ' + estado.toLowerCase() + '.' };
+      if (enCurso) return { ok: false, error: 'Hay una corrida de este ticket en máquina. Espera a que la termine.' };
+      liberarMangasDeTicket(mangas, operario);
+      reservarMangasParaTicket(mangas, nuevo);
+      set('OPERARIO', nuevo);
+      invalidarCacheStock();
+      return { ok: true };
+    }
+    return { ok: false, error: 'Acción no reconocida.' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Solo se borra un ticket sin corridas (si ya se produjo algo, se cancela o se cierra)
+function eliminarTicket(numero, usuario) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const hubo = sheetToObjects(getSheet(SHEET_PRODUCCION)).some(function (p) { return String(p.ID_TICKET || '') === String(numero); });
+    if (hubo) return { ok: false, error: 'Ese ticket ya tiene corridas registradas. En vez de borrarlo, ciérralo o cancélalo.' };
+    const sh = getHojaTickets();
+    const values = sh.getDataRange().getValues();
+    const h = values[0].map(String);
+    for (let k = 1; k < values.length; k++) {
+      if (String(values[k][h.indexOf('NUMERO')]) !== String(numero)) continue;
+      liberarMangasDeTicket(listaMangas(values[k][h.indexOf('MANGAS')]), values[k][h.indexOf('OPERARIO')]);
+      sh.deleteRow(k + 1);
+      getHojaAjustes().appendRow([new Date(), 'TICKET ELIMINADO', values[k][h.indexOf('ID_MATERIAL')], numero, '', '', usuario || '', 'Ticket sin corridas eliminado']);
+      invalidarCacheStock();
+      return { ok: true };
+    }
+    return { ok: false, error: 'No se encontró el ticket ' + numero };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Ticket abierto de un sellador que incluye esta manga (para ligar la corrida sola)
+function ticketDeManga(idManga, operario) {
+  const op = String(operario || '').trim().toUpperCase();
+  return ticketsAbiertos().find(function (t) {
+    return listaMangas(t.MANGAS).indexOf(String(idManga)) !== -1 && String(t.OPERARIO || '').trim().toUpperCase() === op;
+  }) || null;
+}
+
+function ponerEstadoTicket(numero, estado, nota) {
+  const sh = getHojaTickets();
+  const values = sh.getDataRange().getValues();
+  const h = values[0].map(String);
+  for (let k = 1; k < values.length; k++) {
+    if (String(values[k][h.indexOf('NUMERO')]) !== String(numero)) continue;
+    sh.getRange(k + 1, h.indexOf('ESTADO') + 1).setValue(estado);
+    if (estado === 'COMPLETADO') {
+      sh.getRange(k + 1, h.indexOf('FECHA_CIERRE') + 1).setValue(new Date());
+      if (nota) sh.getRange(k + 1, h.indexOf('NOTA_CIERRE') + 1).setValue(nota);
+    }
+    return;
+  }
+}
+
+// Después de cada corrida: suma lo producido y completa el ticket si ya llegó a lo pedido
+function actualizarAvanceTicket(numero) {
+  const t = getTicketsData().find(function (x) { return x.numero === numero; });
+  if (!t) return null;
+  let completado = false;
+  // Se completa solo al llegar a lo pedido; o si ya está dentro de la tolerancia y no le quedan mangas con peso
+  const quedanMangas = t.mangas.some(function (m) { return m.kg > 0; });
+  const llego = t.millaresProducidos + 1e-9 >= t.millaresPedidos;
+  const enTolerancia = t.millaresProducidos + 1e-9 >= t.minimo && !quedanMangas;
+  if (TICKET_ESTADOS_ABIERTOS.indexOf(t.estado) !== -1 && t.millaresPedidos > 0 && (llego || enTolerancia)) {
+    ponerEstadoTicket(numero, 'COMPLETADO', 'Completado solo: ' + t.millaresProducidos + ' de ' + t.millaresPedidos + ' millares');
+    // Las mangas que sobraron vuelven al almacén
+    liberarMangasDeTicket(t.mangas.map(function (m) { return m.id; }), t.operario);
+    completado = true;
+  }
+  return { numero: numero, pedidos: t.millaresPedidos, producidos: t.millaresProducidos, faltan: t.faltan, completado: completado,
+           descripcion: t.descripcion, cliente: t.cliente };
 }

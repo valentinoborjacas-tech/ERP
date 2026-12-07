@@ -15,6 +15,9 @@ const OP_ART_CACHE = 'erp_articulos_cache_v1';
 const OP_BOLSA_PILOTO = ['VALENTINO'];
 const opUsaBolsa = () => OP_BOLSA_PILOTO.includes(String(opNombre || '').trim().toUpperCase());
 let opPresentacion = 0;        // 10 o 100: cómo empacó el sellador
+let opTickets = [];            // tickets de fabricación del sellador (corrida por pedido)
+const opTicketDe = (numero) => opTickets.find((t) => t.numero === numero) || null;
+const opTicketAbierto = (t) => t && (t.estado === 'PENDIENTE' || t.estado === 'EN PROCESO');
 
 // Pesos siempre con 2 decimales (evita 57.900000000000006)
 const opKg = (x) => Math.round((Number(x) || 0) * 100) / 100;
@@ -67,6 +70,19 @@ window.initOperarioModule = function () {
     opElegirCliente();
   });
 
+  document.getElementById('op-ticket-pres').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pres]');
+    if (!b) return;
+    opPresentacion = Number(b.dataset.pres);
+    document.querySelectorAll('#op-ticket-pres [data-pres]').forEach((x) => x.classList.toggle('activo', Number(x.dataset.pres) === opPresentacion));
+    opPintarInfoTicket();
+  });
+  document.getElementById('op-millares').addEventListener('input', opPintarInfoTicket);
+  document.getElementById('op-tickets').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tk]');
+    if (b) empezarTicket(b.dataset.tk);
+  });
+
   // Botones dentro de las listas (empezar, devolver, marcar)
   document.getElementById('op-mis-mangas').addEventListener('click', (e) => {
     const b = e.target.closest('[data-op]');
@@ -99,9 +115,10 @@ function mostrarOperario(nombre) {
 function refrescarTarea() {
   Promise.all([
     fetch(`${API_URL}?action=produccion&_=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()),
-    fetch(`${API_URL}?action=mis_mangas&operario=${encodeURIComponent(opNombre)}&_=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => [])
+    fetch(`${API_URL}?action=mis_mangas&operario=${encodeURIComponent(opNombre)}&_=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => []),
+    fetch(`${API_URL}?action=tickets&operario=${encodeURIComponent(opNombre)}&_=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => [])
   ])
-    .then(([data, mis]) => {
+    .then(([data, mis, tks]) => {
       const panelIniciar = document.getElementById('op-panel-iniciar');
       const panelActiva = document.getElementById('op-panel-activa');
       if (!panelIniciar || !panelActiva) return; // el módulo ya no está en pantalla
@@ -109,12 +126,13 @@ function refrescarTarea() {
       const mio = (p) => (p.operario || '').toUpperCase() === opNombre.toUpperCase();
       opTarea = data.find((p) => p.estadoProceso === 'En proceso' && mio(p)) || null;
       opMisMangas = Array.isArray(mis) ? mis : [];
+      opTickets = Array.isArray(tks) ? tks : [];
       renderHoy(data.filter((p) => mio(p) && p.estadoProceso === 'Terminado'));
 
       panelIniciar.style.display = opTarea ? 'none' : 'block';
       panelActiva.style.display = opTarea ? 'block' : 'none';
       if (opTarea) renderTareaActiva(opTarea);
-      else { detenerReloj(); renderMisMangas(); cargarBovinasOp(); opCargarMateriales(); }
+      else { detenerReloj(); renderMisTickets(); renderMisMangas(); cargarBovinasOp(); opCargarMateriales(); }
     })
     .catch((err) => alert('Error al cargar: ' + err.message));
 }
@@ -126,17 +144,64 @@ function renderMisMangas() {
     cont.innerHTML = '<div class="op-vacio">No tienes mangas en tu espacio. Llévalas abajo 👇</div>';
     return;
   }
-  cont.innerHTML = opMisMangas.map((b, i) => `
+  cont.innerHTML = opMisMangas.map((b, i) => {
+    const tk = opTickets.find((t) => opTicketAbierto(t) && (t.mangas || []).some((m) => m.id === b.idBovina));
+    return `
     <div class="op-item">
       <div class="op-item-info">
         <div class="op-item-titulo">${opEsc(b.idBovina)} <span class="op-item-mat">${opEsc(b.idMaterial)}</span></div>
         <div class="op-item-sub">${opKg(b.pesoActual).toFixed(2)} kg · ${opEsc(b.proveedor || 'sin proveedor')}</div>
+        ${tk ? `<div class="op-item-bolsa">🎫 ${opEsc(tk.numero)} → ${opEsc(tk.descripcion)} · ${opEsc(tk.cliente)}</div>` : ''}
       </div>
       <div class="op-item-btns">
         <button class="btn-classic" data-op="devolver" data-id="${opEsc(b.idBovina)}" title="Devolver al almacén">Devolver</button>
-        <button class="btn-classic btn-ingreso" data-op="empezar" data-id="${opEsc(b.idBovina)}">${i === 0 ? '▶ Empezar' : '▶ Empezar'}</button>
+        <button class="btn-classic btn-ingreso" data-op="empezar" data-id="${opEsc(b.idBovina)}">▶ Empezar</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
+}
+
+// ---------- Mis tickets (corrida por pedido) ----------
+function renderMisTickets() {
+  const box = document.getElementById('op-tickets-box');
+  const cont = document.getElementById('op-tickets');
+  if (!box || !cont) return;
+  const abiertos = opTickets.filter(opTicketAbierto);
+  box.style.display = abiertos.length ? '' : 'none';
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  cont.innerHTML = abiertos.map((t) => {
+    const pct = t.millaresPedidos > 0 ? Math.min(100, (t.millaresProducidos / t.millaresPedidos) * 100) : 0;
+    const conPeso = (t.mangas || []).filter((m) => m.kg > 0);
+    const enMiEspacio = conPeso.filter((m) => opMisMangas.some((b) => b.idBovina === m.id));
+    const lim = t.fechaLimite ? new Date(t.fechaLimite + 'T00:00:00') : null;
+    const dias = lim ? Math.round((lim - hoy) / 86400000) : null;
+    const textoLim = dias === null ? '' : dias < 0 ? `⚠ Vencido hace ${-dias} día(s)` : dias === 0 ? '⏰ Para HOY' : dias === 1 ? 'Para mañana' : `Para el ${t.fechaLimite.split('-').reverse().join('/')}`;
+    return `<div class="op-ticket${dias !== null && dias < 0 ? ' atrasado' : ''}">
+      <div class="op-ticket-head">
+        <div>
+          <div class="op-ticket-num">🎫 ${opEsc(t.numero)}${textoLim ? ' · ' + opEsc(textoLim) : ''}</div>
+          <div class="op-ticket-bolsa">${opEsc(t.descripcion)}</div>
+          <div class="op-ticket-sub">Cliente: <b>${opEsc(t.cliente)}</b> · Bolsa ${opEsc(t.idArticulo)} · Material ${opEsc(t.idMaterial)}</div>
+        </div>
+      </div>
+      <div class="tk-barra"><div style="width:${pct.toFixed(0)}%"></div></div>
+      <div class="op-ticket-sub"><b>${Math.round(t.millaresProducidos * 1000).toLocaleString('es-PE')}</b> de ${Math.round(t.millaresPedidos * 1000).toLocaleString('es-PE')} bolsas · faltan <b>${Math.round(t.faltan * 1000).toLocaleString('es-PE')}</b></div>
+      <div class="op-ticket-mangas">Mangas: ${conPeso.length ? conPeso.map((m) => `${opEsc(m.id)} (${opKg(m.kg).toFixed(1)} kg)`).join(', ') : '<b style="color:#c62828">ya no quedan mangas con peso — avisa para que agreguen</b>'}</div>
+      ${t.observacion ? `<div class="op-ticket-sub">📝 ${opEsc(t.observacion)}</div>` : ''}
+      <div class="op-ticket-btns">
+        <button class="btn-classic btn-ingreso" data-tk="${opEsc(t.numero)}" ${enMiEspacio.length ? '' : 'disabled style="opacity:.5"'}>▶ Empezar ${enMiEspacio.length ? enMiEspacio[0].id : ''}</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// Empieza la siguiente manga del ticket que está en el espacio del sellador
+function empezarTicket(numero) {
+  const t = opTicketDe(numero);
+  if (!t) return;
+  const manga = (t.mangas || []).find((m) => m.kg > 0 && opMisMangas.some((b) => b.idBovina === m.id));
+  if (!manga) { alert('Las mangas de este ticket no están en tu espacio. Avisa a tu jefe.'); return; }
+  iniciarTarea(manga.id, t.numero);
 }
 
 // ---------- Mangas disponibles para llevar ----------
@@ -222,8 +287,12 @@ function renderTareaActiva(t) {
   document.getElementById('op-largo').value = localStorage.getItem('prod_last_largo') || '';
   document.getElementById('op-espesor').value = localStorage.getItem('prod_last_espesor') || '';
   calcularCierre();
-  document.getElementById('op-bolsa-box').style.display = opUsaBolsa() ? '' : 'none';
-  if (opUsaBolsa()) opPrepararBolsa(t);
+  // Corrida de un ticket: la bolsa ya viene del ticket. Si no, el piloto elige la bolsa a mano.
+  const enTicket = !!t.idTicket;
+  document.getElementById('op-ticket-box').style.display = enTicket ? '' : 'none';
+  document.getElementById('op-bolsa-box').style.display = !enTicket && opUsaBolsa() ? '' : 'none';
+  if (enTicket) opPrepararTicket(t);
+  else if (opUsaBolsa()) opPrepararBolsa(t);
 
   // Peso de manga autocompletado con el peso actual de la bovina
   fetch(`${API_URL}?action=bovinas&id_material=${encodeURIComponent(t.idMaterial)}&_=${Date.now()}`, { cache: 'no-store' })
@@ -270,21 +339,28 @@ function calcularCierre() {
   }
 }
 
-function iniciarTarea(idManga) {
+function iniciarTarea(idManga, idTicket) {
   const manga = opMisMangas.find((b) => b.idBovina === idManga);
   if (!manga) return;
-  if (!confirm(`¿Empezar a sellar la manga ${idManga}?`)) return;
+  // Si la manga es de un ticket abierto, la corrida queda ligada a él
+  const tk = idTicket ? opTicketDe(idTicket)
+    : opTickets.find((t) => opTicketAbierto(t) && (t.mangas || []).some((m) => m.id === idManga));
+  if (!confirm(tk
+    ? `¿Empezar el ticket ${tk.numero} con la manga ${idManga}?\n\nBolsa: ${tk.descripcion}\nCliente: ${tk.cliente}\nFaltan ${Math.round(tk.faltan * 1000).toLocaleString('es-PE')} bolsas.`
+    : `¿Empezar a sellar la manga ${idManga}?`)) return;
 
   fetch(API_URL, {
     method: 'POST',
-    body: JSON.stringify({ action: 'iniciar_produccion', operario: opNombre, id_manga: idManga, proveedor: manga.proveedor || '' })
+    body: JSON.stringify({ action: 'iniciar_produccion', operario: opNombre, id_manga: idManga, proveedor: manga.proveedor || '',
+      id_ticket: tk ? tk.numero : '' })
   })
     .then((r) => r.json())
     .then((res) => {
       if (res.ok) {
         opTarea = {
           idProduccion: res.idProduccion, idManga: idManga, idMaterial: manga.idMaterial,
-          fecha: new Date().toISOString(), estadoProceso: 'En proceso', operario: opNombre
+          fecha: new Date().toISOString(), estadoProceso: 'En proceso', operario: opNombre,
+          idTicket: res.idTicket || ''
         };
         document.getElementById('op-panel-iniciar').style.display = 'none';
         document.getElementById('op-panel-activa').style.display = 'block';
@@ -311,6 +387,20 @@ function terminarTarea() {
   if (inicio <= 0) { alert('Ingresa el peso de la manga.'); return; }
   if (tucoTxt === '' || tuco < 0 || tuco > inicio) { alert('El peso del tuco no es válido.'); return; }
 
+  // Corrida de un ticket: la bolsa es la del ticket
+  const tkAct = opTicketActual();
+  if (opTarea.idTicket) {
+    const aTk = opArticuloTicket();
+    const idArtTk = tkAct ? tkAct.idArticulo : '';
+    if (aTk && !opPresentacion) { alert('Elige si la empacas x10 o x100.'); return; }
+    if (!confirm(`Ticket ${opTarea.idTicket}\n\nEntran al stock:\n${bolsas.toLocaleString('es-PE')} bolsas de\n${aTk ? aTk.DESCRIPCION : (tkAct ? tkAct.descripcion : 'la bolsa del ticket')}` +
+      `${tkAct ? '\nCliente: ' + tkAct.cliente : ''}${opPresentacion ? '\n' + opTextoPaquetes(bolsas) : ''}\n\n¿Correcto?`)) return;
+    const pctTk = (tuco / inicio) * 100;
+    if (pctTk > MERMA_MAX_PCT && !confirm(`La merma es ${pctTk.toFixed(1)}% (límite ${MERMA_MAX_PCT}%). ¿Cerrar la tarea de todos modos?`)) return;
+    return opEnviarCierre({ bolsas, millares, inicio, tuco, idArticulo: idArtTk, presentacion: opPresentacion,
+      observaciones: document.getElementById('op-observaciones').value.trim(), sinBolsa: false });
+  }
+
   // Qué bolsa salió (solo selladores del piloto): obligatorio; si no está en la lista, se registra igual y se avisa
   const usaBolsa = opUsaBolsa();
   const cliente = usaBolsa ? document.getElementById('op-cliente').value : '';
@@ -330,7 +420,12 @@ function terminarTarea() {
       !confirm(`La merma es ${pct.toFixed(1)}% (límite ${MERMA_MAX_PCT}%). ¿Cerrar la tarea de todos modos?`)) {
     return;
   }
+  opEnviarCierre({ bolsas, millares, inicio, tuco, observaciones, sinBolsa,
+    idArticulo: usaBolsa && !sinBolsa ? idArticulo : '', presentacion: usaBolsa ? opPresentacion : '' });
+}
 
+// Envía el cierre de la corrida (normal, del piloto o de un ticket)
+function opEnviarCierre({ millares, inicio, tuco, observaciones, sinBolsa, idArticulo, presentacion }) {
   const btn = document.getElementById('op-terminar');
   btn.disabled = true; btn.textContent = 'Cerrando…';
 
@@ -353,8 +448,8 @@ function terminarTarea() {
       peso_tuco: tuco,
       estado_final: document.getElementById('op-estado-final').value,
       observaciones,
-      id_articulo: usaBolsa && !sinBolsa ? idArticulo : '',
-      presentacion: usaBolsa ? opPresentacion : '',
+      id_articulo: idArticulo || '',
+      presentacion: presentacion || '',
       operario: opNombre
     })
   })
@@ -371,8 +466,13 @@ function terminarTarea() {
           : st && !st.ok
             ? `\n\n⚠ La corrida se cerró, pero NO entró al stock: ${st.error}\nAvisa al almacén.`
             : sinBolsa ? '\n\n⚠ No entró al stock (bolsa fuera del catálogo). Avisa al almacén.' : '';
+        const tk = res.ticket;
+        const lineaTicket = tk && !tk.error
+          ? `\n\n🎫 Ticket ${tk.numero}: ${Math.round(tk.producidos * 1000).toLocaleString('es-PE')} de ${Math.round(tk.pedidos * 1000).toLocaleString('es-PE')} bolsas` +
+            (tk.completado ? '\n✔ ¡TICKET COMPLETADO!' : ` · faltan ${Math.round(tk.faltan * 1000).toLocaleString('es-PE')}`)
+          : '';
         alert(`Tarea cerrada.\nPeso utilizado: ${opKg(res.pesoUtilizado).toFixed(2)} kg\nMerma: ${opKg(res.merma).toFixed(2)} kg (${Number(res.mermaPct).toFixed(1)}%)` +
-          (res.duracionMin !== '' && res.duracionMin != null ? `\nTiempo: ${opDuracionTexto(res.duracionMin)}` : '') + lineaStock);
+          (res.duracionMin !== '' && res.duracionMin != null ? `\nTiempo: ${opDuracionTexto(res.duracionMin)}` : '') + lineaStock + lineaTicket);
         opTarea = null;
         detenerReloj();
         refrescarTarea(); // muestra la siguiente manga de su espacio
@@ -545,6 +645,56 @@ function opPrepararBolsa(t) {
   };
   if (opArticulos) pintar(); else selC.innerHTML = '<option value="">Cargando clientes…</option>';
   Promise.all([opCargarArticulos(), opMatTodos.length ? null : opCargarMateriales()]).then(pintar);
+}
+
+// ---------- Corrida de un ticket: la bolsa viene puesta ----------
+function opTicketActual() { return opTarea && opTarea.idTicket ? opTicketDe(opTarea.idTicket) : null; }
+function opArticuloTicket() { const tk = opTicketActual(); return tk ? opArticuloPorId(tk.idArticulo) : null; }
+
+function opPrepararTicket(t) {
+  const tk = opTicketDe(t.idTicket);
+  document.getElementById('op-ticket-titulo').textContent = `🎫 Ticket ${t.idTicket}` + (tk ? ` — ${tk.cliente}` : '');
+  opPresentacion = 0;
+  document.querySelectorAll('#op-ticket-pres [data-pres]').forEach((x) => x.classList.remove('activo'));
+  const pintar = () => {
+    if (!document.getElementById('op-ticket-info')) return;
+    const a = opArticuloTicket();
+    // El empaque sale de la bolsa del catálogo (x10 / x100); si no lo dice, se pregunta
+    const porPaq = a ? opPorPaquete(a) : 0;
+    if (porPaq) opPresentacion = porPaq;
+    document.getElementById('op-ticket-pres-wrap').style.display = a && !porPaq ? '' : 'none';
+    if (a) {
+      const poner = (id, v) => { if (v !== '' && v != null && !isNaN(opNum(v)) && opNum(v) > 0) document.getElementById(id).value = opNum(v); };
+      poner('op-litros', a.LITRAJE); poner('op-ancho', a.ANCHO); poner('op-largo', a.LARGO); poner('op-espesor', a.ESPESOR);
+    }
+    opPintarInfoTicket();
+  };
+  const faltaTicket = !tk;
+  Promise.all([
+    opArticulos ? null : opCargarArticulos(),
+    faltaTicket ? fetch(`${API_URL}?action=tickets&operario=${encodeURIComponent(opNombre)}&_=${Date.now()}`, { cache: 'no-store' })
+      .then((r) => r.json()).then((d) => { if (Array.isArray(d)) opTickets = d; }).catch(() => {}) : null
+  ]).then(() => {
+    const tk2 = opTicketDe(t.idTicket);
+    if (tk2) document.getElementById('op-ticket-titulo').textContent = `🎫 Ticket ${t.idTicket} — ${tk2.cliente}`;
+    pintar();
+  });
+  pintar();
+}
+
+function opPintarInfoTicket() {
+  const info = document.getElementById('op-ticket-info');
+  const tk = opTicketActual();
+  if (!info || !tk) return;
+  const a = opArticuloTicket();
+  const bolsas = Math.round(Number(document.getElementById('op-millares').value) || 0);
+  const faltan = Math.round(tk.faltan * 1000);
+  const paq = opTextoPaquetes(bolsas);
+  info.innerHTML = `Bolsa: <b>${opEsc(a ? a.DESCRIPCION : tk.descripcion)}</b> (ID ${opEsc(tk.idArticulo)}) · Faltan ${faltan.toLocaleString('es-PE')} bolsas del ticket` +
+    (bolsas > 0 ? `<br>Entran al stock: <b>${bolsas.toLocaleString('es-PE')} bolsas</b>${paq ? ' (' + opEsc(paq) + ')' : ''}` +
+      (faltan <= 0 ? ' · el ticket ya llegó a lo pedido'
+        : bolsas >= faltan ? ' · <b>con esto se completa el ticket</b>'
+        : ` · quedarían ${(faltan - bolsas).toLocaleString('es-PE')}`) : '');
 }
 
 function opPintarClientes() {

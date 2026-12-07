@@ -658,6 +658,39 @@ table.data-grid td{ border:1px solid var(--grid-line); padding:4px 6px; }
 .op-pres .btn-classic{ flex:1; min-height:46px; font-size:18px; font-weight:800; }
 .op-pres .btn-classic.activo{ background:#1d4ed8; border-color:#1d4ed8; color:#fff; }
 .op-item-bolsa{ font-size:12px; color:#15803d; margin-top:2px; }
+
+/* ---------- Tickets de fabricación ---------- */
+.tk-mangas{ max-height:300px; overflow-y:auto; }
+.tk-bloqueada{ opacity:.55; cursor:not-allowed; }
+.tk-calculo{ margin-top:12px; padding:12px 14px; border-radius:10px; border:2px solid #d6dbe3; background:#f8fafc; font-size:13.5px; color:#38475a; }
+.tk-calculo-vacio{ color:#6b7480; }
+.tk-calculo-ok{ border-color:#9fd3a8; background:#effaf1; }
+.tk-calculo-aviso{ border-color:#f0cf7c; background:#fff8e6; }
+.tk-calculo-mal{ border-color:#eba3a3; background:#fdeeee; }
+.tk-calc-veredicto{ font-size:15px; font-weight:800; margin-bottom:6px; }
+.tk-calculo-ok .tk-calc-veredicto{ color:#15803d; }
+.tk-calculo-aviso .tk-calc-veredicto{ color:#9a6700; }
+.tk-calculo-mal .tk-calc-veredicto{ color:#c62828; }
+.tk-calc-fila{ margin-top:3px; }
+.tk-calc-det{ margin-top:6px; font-size:12.5px; }
+.tk-calc-det summary{ cursor:pointer; color:#2a5db0; }
+.tk-avance{ min-width:150px; }
+.tk-avance-txt{ font-size:12px; }
+.tk-barra{ height:7px; background:#e5e9ef; border-radius:4px; overflow:hidden; margin-top:3px; }
+.tk-barra > div{ height:100%; background:#1f9d55; }
+/* Tickets en la pantalla del sellador */
+.op-ticket{ border:2px solid #b9d3f5; background:#f5f9ff; border-radius:12px; padding:12px 14px; }
+.op-ticket.atrasado{ border-color:#eba3a3; background:#fff5f5; }
+.op-ticket-head{ display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
+.op-ticket-num{ font-size:13px; font-weight:800; color:#0a3d7a; }
+.op-ticket-bolsa{ font-size:17px; font-weight:800; color:#1d2733; margin-top:2px; }
+.op-ticket-sub{ font-size:13px; color:#5b6472; margin-top:2px; }
+.op-ticket .tk-barra{ height:10px; margin-top:8px; }
+.op-ticket-btns{ display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.op-ticket-btns .btn-classic{ min-height:48px; font-size:16px; font-weight:700; flex:1; }
+.op-ticket-mangas{ font-size:13px; color:#38475a; margin-top:6px; }
+.op-ticket-box{ background:#eef9f0; border:2px solid #9fd3a8; border-radius:10px; padding:12px; margin-bottom:14px; }
+.op-ticket-box .op-bolsa-titulo{ color:#15803d; }
 @media (max-width: 560px){
   .op-item{ flex-wrap:wrap; }
   .op-item-btns{ width:100%; }
