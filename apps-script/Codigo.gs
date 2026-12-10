@@ -77,6 +77,7 @@ function doPost(e) {
     if (data.action === 'eliminar_ticket') return jsonResponse(eliminarTicket(data.numero, data.usuario));
     if (data.action === 'actualizar_ticket') return jsonResponse(actualizarTicket(data));
     if (data.action === 'crear_orden') return jsonResponse(crearOrden(data));
+    if (data.action === 'oficializar_orden') return jsonResponse(oficializarOrden(data));
     if (data.action === 'despachar_orden') return jsonResponse(despacharOrden(data));
     if (data.action === 'guardar_avance') return jsonResponse(guardarAvanceOrden(data));
     if (data.action === 'cerrar_saldo') return jsonResponse(cerrarSaldoOrden(data));
@@ -517,9 +518,56 @@ function getOrdenesData() {
         // Solo si se cerró el saldo a mano ("Cerrar saldo")
         cierreMotivo: o.CIERRE_MOTIVO || '',
         fechaCierre: o.FECHA_CIERRE instanceof Date ? o.FECHA_CIERRE.toISOString() : (o.FECHA_CIERRE || ''),
-        cerradaPor: o.CERRADA_POR || ''
+        cerradaPor: o.CERRADA_POR || '',
+        preorden: esTipoPreorden(o.TIPO)
       };
     });
+}
+
+// ====== PRE-ÓRDENES ======
+// Una pre-orden de cobranzas llega al almacén para que la vean (y puedan ir preparando),
+// pero está PROHIBIDO despacharla hasta que cobranzas genere la orden oficial.
+const TIPO_PREORDEN = 'PRE-ORDEN';
+const ERROR_PREORDEN = '🚫 Esta orden es una PRE-ORDEN: está prohibido despacharla. ' +
+  'Primero cobranzas tiene que generar la orden oficial; en cuanto lo haga, aquí se habilita el despacho.';
+
+function esTipoPreorden(tipo) { return String(tipo || '').trim().toUpperCase() === TIPO_PREORDEN; }
+
+function ordenEsPreorden(numero) {
+  const o = sheetToObjects(getSheet(SHEET_ORDENES)).find(function (x) { return String(x.NUMERO) === String(numero); });
+  return !!o && esTipoPreorden(o.TIPO);
+}
+
+// Cobranzas convirtió la pre-orden en orden oficial: la misma orden del almacén pasa a oficial
+// (conserva lo que ya se preparó) con la referencia y los datos de la orden oficial.
+function oficializarOrden(data) {
+  const numero = String(data.numero || '');
+  if (!numero) return { ok: false, error: 'Falta el número de orden' };
+  if (!data.solicitante) return { ok: false, error: 'Falta la referencia de la orden oficial' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet(SHEET_ORDENES);
+    const colTipo = asegurarColumna(sh, 'TIPO');
+    const values = sh.getDataRange().getValues();
+    const h = values[0].map(String);
+    const cNum = h.indexOf('NUMERO'), cSol = h.indexOf('SOLICITANTE'), cObs = h.indexOf('OBSERVACIONES');
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][cNum]) !== numero) continue;
+      if (!esTipoPreorden(values[i][colTipo - 1])) {
+        // Ya es oficial: si es la misma referencia, no hay nada que hacer (se puede reintentar sin problema)
+        if (String(values[i][cSol]) === String(data.solicitante)) return { ok: true, numero: numero, yaOficial: true };
+        return { ok: false, error: 'La orden ' + numero + ' ya es una orden oficial (' + values[i][cSol] + ').' };
+      }
+      sh.getRange(i + 1, cSol + 1).setValue(data.solicitante);
+      if (data.observaciones) sh.getRange(i + 1, cObs + 1).setValue(data.observaciones);
+      sh.getRange(i + 1, colTipo).setValue('');
+      return { ok: true, numero: numero };
+    }
+    return { ok: false, error: 'No se encontró la orden ' + numero + ' en el almacén.' };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function getOrdenDetalle(numero) {
@@ -577,13 +625,16 @@ function crearOrden(data) {
     const numero = siguienteNumero(ordenSheet, 'NUMERO', 'ORD-');
     const ahora = new Date();
 
+    const colTipo = asegurarColumna(ordenSheet, 'TIPO');
     ordenSheet.appendRow([numero, ahora, data.solicitante, 'Pendiente', data.observaciones || '']);
+    // Pre-orden de cobranzas: se ve en el almacén, pero NO se puede despachar hasta que sea orden oficial
+    if (data.preorden === true) ordenSheet.getRange(ordenSheet.getLastRow(), colTipo).setValue(TIPO_PREORDEN);
 
     data.lineas.forEach(function (l) {
       detalleSheet.appendRow([numero, l.idArticulo, l.descripcion || '', l.cantidad, 0, '', 'Pendiente']);
     });
 
-    return { ok: true, numero: numero };
+    return { ok: true, numero: numero, preorden: data.preorden === true };
   } finally {
     lock.releaseLock();
   }
@@ -715,6 +766,8 @@ function despacharOrden(data) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    // Prohibido despachar sin orden oficial (se revisa dentro del candado: no se cuela un despacho)
+    if (ordenEsPreorden(numero)) return { ok: false, preorden: true, error: ERROR_PREORDEN };
     const detalleSheet = getSheet(SHEET_ORDENES_DETALLE);
     asegurarColumna(detalleSheet, 'LINEA_CERRADA');
     const values = detalleSheet.getDataRange().getValues();
@@ -873,6 +926,7 @@ function cerrarSaldoOrden(data) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    if (ordenEsPreorden(numero)) return { ok: false, preorden: true, error: 'Esta orden es una PRE-ORDEN: no se puede cerrar el saldo hasta que sea orden oficial.' };
     const detalleSheet = getSheet(SHEET_ORDENES_DETALLE);
     asegurarColumna(detalleSheet, 'LINEA_CERRADA');
     const values = detalleSheet.getDataRange().getValues();

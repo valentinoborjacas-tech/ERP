@@ -236,18 +236,23 @@ function ordenCardHtml({ o, d, entrega }, hoy) {
   }
 
   const detalle = [d.sede && `Sede ${d.sede}`, d.oc && `OC ${d.oc.replace(/^[a-z]\s+/i, '')}`, o.estado === 'Cerrada' && o.cierreMotivo && `Cerrada: ${o.cierreMotivo}`].filter(Boolean).map(escHtml).join(' · ');
-  const principal = activa
-    ? `<button class="ord-btn primario" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 ${{ 'Pendiente': 'Preparar', 'En preparación': 'Continuar preparando' }[o.estado] || 'Despachar lo que falta'}</button>`
-    : '';
+  // Pre-orden: se puede ir preparando, pero NO despachar hasta que llegue la orden oficial
+  const principal = !activa ? ''
+    : o.preorden
+      ? `<button class="ord-btn" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 Ir preparando (no despachar)</button>`
+      : `<button class="ord-btn primario" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 ${{ 'Pendiente': 'Preparar', 'En preparación': 'Continuar preparando' }[o.estado] || 'Despachar lo que falta'}</button>`;
+  const avisoPre = o.preorden
+    ? `<div class="ord-preorden">🚫 PRE-ORDEN — PROHIBIDO DESPACHAR hasta que cobranzas genere la orden oficial</div>` : '';
   const hoja = `<button class="ord-btn" data-action="hoja" data-numero="${escHtml(o.numero)}">🖨 Hoja</button>`;
 
   // Toda la parte de arriba de la tarjeta es tocable: abre los productos de la orden
   return `
-    <article class="ord-card ${cls}">
+    <article class="ord-card ${cls}${o.preorden ? ' es-preorden' : ''}">
       <div class="ord-info" data-action="ver" data-numero="${escHtml(o.numero)}" role="button" tabindex="0" title="Ver los productos de la orden">
+        ${avisoPre}
         <div class="ord-card-top">
           <div class="ord-cliente">${escHtml(d.cliente || 'Sin cliente')}</div>
-          <span class="ord-estado ${cls}">${escHtml(o.estado)}</span>
+          <span class="ord-estado ${o.preorden ? 'preorden' : cls}">${o.preorden ? 'PRE-ORDEN' : escHtml(o.estado)}</span>
         </div>
         ${detalle ? `<div class="ord-detalle">${detalle}</div>` : ''}
         <div class="ord-meta">
@@ -327,9 +332,10 @@ function abrirVerOrden(numero) {
   const cls = { 'Pendiente': 'pendiente', 'En preparación': 'preparacion', 'Despachada parcial': 'parcial', 'Despachada': 'despachada', 'Cerrada': 'cerrada' }[orden && orden.estado] || 'pendiente';
   const datos = [d.sede && `Sede ${d.sede}`, d.oc && `OC ${d.oc.replace(/^[a-z]\s+/i, '')}`, d.entrega && `Entrega ${d.entrega}`, ...(d.notas || [])].filter(Boolean);
   document.getElementById('order-view-info').innerHTML = orden ? `
+    ${orden.preorden ? `<div class="ord-preorden">🚫 PRE-ORDEN — PROHIBIDO DESPACHAR hasta que cobranzas genere la orden oficial</div>` : ''}
     <div class="ord-card-top">
       <div class="ord-cliente">${escHtml(d.cliente || orden.solicitante)}</div>
-      <span class="ord-estado ${cls}">${escHtml(orden.estado)}</span>
+      <span class="ord-estado ${orden.preorden ? 'preorden' : cls}">${orden.preorden ? 'PRE-ORDEN' : escHtml(orden.estado)}</span>
     </div>
     ${datos.length ? `<div class="ord-detalle">${datos.map(escHtml).join(' · ')}</div>` : ''}` : '';
   document.getElementById('order-view-tbody').innerHTML = `<tr><td colspan="8">Cargando productos…</td></tr>`;
@@ -415,7 +421,7 @@ function renderCierreSaldo(detalle) {
     return;
   }
   const conSaldo = detalle.filter((l) => !l.cerrada && (Number(l.cantidadDespachada) || 0) < (Number(l.cantidadSolicitada) || 0));
-  if (!orden || !ordenActiva(orden) || !conSaldo.length) { cont.innerHTML = ''; return; }
+  if (!orden || !ordenActiva(orden) || !conSaldo.length || orden.preorden) { cont.innerHTML = ''; return; }
 
   const resumen = conSaldo.map((l) => `${l.descripcion}: faltan ${fmtCant((Number(l.cantidadSolicitada) || 0) - (Number(l.cantidadDespachada) || 0))}`);
   cont.innerHTML = `
@@ -618,12 +624,18 @@ function abrirDespacho(numero) {
   const d = orden ? datosHojaOrden(orden) : { cliente: '' };
   const cls = { 'Pendiente': 'pendiente', 'En preparación': 'preparacion', 'Despachada parcial': 'parcial', 'Despachada': 'despachada', 'Cerrada': 'cerrada' }[orden && orden.estado] || 'pendiente';
   const datos = [d.sede && `Sede ${d.sede}`, d.oc && `OC ${d.oc.replace(/^[a-z]\s+/i, '')}`, d.entrega && `Entrega ${d.entrega}`].filter(Boolean);
+  const esPre = !!(orden && orden.preorden);
+  panel.dataset.preorden = esPre ? '1' : '';
   document.getElementById('dispatch-info').innerHTML = orden ? `
+    ${esPre ? `<div class="ord-preorden">🚫 PRE-ORDEN — puedes ir preparando y guardar el avance, pero está <b>PROHIBIDO DESPACHAR</b> hasta que cobranzas genere la orden oficial.</div>` : ''}
     <div class="ord-card-top">
       <div class="ord-cliente">${escHtml(d.cliente || orden.solicitante)}</div>
-      <span class="ord-estado ${cls}">${escHtml(orden.estado)}</span>
+      <span class="ord-estado ${esPre ? 'preorden' : cls}">${esPre ? 'PRE-ORDEN' : escHtml(orden.estado)}</span>
     </div>
     ${datos.length ? `<div class="ord-detalle">${datos.map(escHtml).join(' · ')}</div>` : ''}` : '';
+  const btnDespachar = document.getElementById('dispatch-confirm');
+  btnDespachar.disabled = esPre;
+  btnDespachar.textContent = esPre ? '🚫 No se puede despachar (pre-orden)' : '🚚 Despachar';
 
   document.getElementById('dispatch-tbody').innerHTML = `<div class="ord-vacio">Cargando productos…</div>`;
   document.getElementById('dispatch-total').textContent = '';
@@ -839,7 +851,14 @@ function guardarAvance() {
 // ---------- Paso final: elegir qué sube al camión ----------
 // "Despachar" ya no manda todo lo listo: abre esta lista para marcar solo lo que se carga.
 // Lo que no se marca se queda guardado como "listo" para el próximo envío.
+function preordenBloqueada() {
+  if (document.getElementById('dispatch-panel').dataset.preorden !== '1') return false;
+  alert('🚫 Esta orden es una PRE-ORDEN.\n\nEstá prohibido despacharla hasta que cobranzas genere la orden oficial. Puedes guardar el avance de lo que ya está listo.');
+  return true;
+}
+
 function abrirEleccionSalida() {
+  if (preordenBloqueada()) return;
   const listos = filasDespacho()
     .map((fila) => ({ fila, cantidad: parseInt(fila.querySelector('.disp-cantidad').value, 10) || 0 }))
     .filter((x) => x.cantidad > 0);
@@ -945,6 +964,7 @@ function alternarTodosSalida() {
 }
 
 function confirmarDespacho() {
+  if (preordenBloqueada()) return;
   const numero = document.getElementById('dispatch-panel').dataset.numero;
   const lineas = [];
   const seQuedan = []; // listos que no suben: se guardan como avance
@@ -990,6 +1010,9 @@ function confirmarDespacho() {
         mostrarGuia(numero, resultado.guia, resultado.idDespacho, resultado.estado);
         delete detalleCache[numero];
         fetchOrdenes();
+      } else if (resultado.preorden) {
+        alert(resultado.error);
+        fetchOrdenes();
       } else if (/ubicaci[oó]n/i.test(resultado.error || '')) {
         // El Apps Script publicado todavía es la versión que exige stock
         alert('El servidor del ERP aún pide ubicación y stock para despachar.\nHay que publicar la nueva versión del Apps Script (Codigo.gs).');
@@ -1019,8 +1042,10 @@ function escHoja(s) {
 
 // "OP-CP-0001 · SSAYS · Sede Herrera" + "Cliente: SSAYS · Sede: Herrera · Entrega: 30/10/2026 · OC cliente: 123 · Creada por: x · notas"
 function datosHojaOrden(orden) {
-  const ref = (String(orden.solicitante || '').match(/^OP-(CP|VS)-\d+/) || [])[0] || '';
-  const datos = { referencia: ref || '—', empresa: HOJA_EMPRESAS[ref.slice(3, 5)] || null, cliente: '', sede: '', entrega: '', oc: '', creadaPor: '', notas: [] };
+  // OP-CP-0001 (orden oficial) o PRE-CP-0003 (pre-orden)
+  const mRef = String(orden.solicitante || '').match(/^(?:OP|PRE)-(CP|VS)-\d+/);
+  const ref = mRef ? mRef[0] : '';
+  const datos = { referencia: ref || '—', empresa: (mRef && HOJA_EMPRESAS[mRef[1]]) || null, cliente: '', sede: '', entrega: '', oc: '', creadaPor: '', notas: [] };
   String(orden.observaciones || '').split(' · ').forEach((parte, i) => {
     const m = parte.match(/^(Cliente|Sede|Entrega|OC cliente|Creada por):\s*(.*)$/);
     if (m) datos[{ 'Cliente': 'cliente', 'Sede': 'sede', 'Entrega': 'entrega', 'OC cliente': 'oc', 'Creada por': 'creadaPor' }[m[1]]] = m[2];
@@ -1077,7 +1102,7 @@ function imprimirHojaOrden(numero) {
           <table class="hoja-head"><tbody>
             <tr>
               <td class="hoja-logo" rowspan="2">${d.empresa && d.empresa.logo ? `<img src="${d.empresa.logo}" alt="${escHoja(d.empresa.nombre)}">` : `<strong>${escHoja(d.empresa ? d.empresa.nombre : 'SGA-Almacén')}</strong>`}</td>
-              <td class="hoja-titulo" colspan="3">ORDEN DE PEDIDO <span class="hoja-estado hoja-estado-${estadoClase}">${escHoja(estadoTexto)}</span></td>
+              <td class="hoja-titulo" colspan="3">${orden.preorden ? 'PRE-ORDEN — NO DESPACHAR' : 'ORDEN DE PEDIDO'} <span class="hoja-estado hoja-estado-${estadoClase}">${escHoja(estadoTexto)}</span></td>
             </tr>
             <tr>
               <td><span>N.º ERP</span>${escHoja(orden.numero)}</td>
