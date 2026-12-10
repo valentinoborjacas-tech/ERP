@@ -828,11 +828,11 @@ table.data-grid td{ border:1px solid var(--grid-line); padding:4px 6px; }
 
 /* ===== Ventanas flotantes de Órdenes (ver orden, preparar/despachar, guía) =====
    Se abren encima de la lista; solo se desplaza lo de adentro. En celular ocupan toda la pantalla. */
-#ord-backdrop{
+#ord-backdrop, #hi-backdrop{
   position:fixed; inset:0; background:rgba(15,23,42,.55); z-index:1000;
   opacity:0; pointer-events:none; transition:opacity .2s;
 }
-#ord-backdrop.show{ opacity:1; pointer-events:auto; }
+#ord-backdrop.show, #hi-backdrop.show{ opacity:1; pointer-events:auto; }
 html.modal-abierto, body.modal-abierto{ overflow:hidden; }
 
 .quick-panel.ord-modal.show{
@@ -1033,3 +1033,27 @@ html.modal-abierto, body.modal-abierto{ overflow:hidden; }
 .dv-sub{ font-size:13px; color:#5b6472; margin-top:3px; }
 .dv-btns{ display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
 .dv-btns .btn-classic{ flex:1 1 160px; min-height:46px; font-size:15px; font-weight:700; }
+
+/* ===== Historial de guías ingresadas ===== */
+.hi-filtros{ flex-wrap:wrap; gap:8px; }
+.hi-fecha{ display:flex; align-items:center; gap:6px; font-size:13px; color:#555; }
+.hi-fecha input{ width:150px; }
+.hi-fila{ cursor:pointer; }
+.hi-fila:hover td{ background:#eef4fb; }
+.hi-num{ text-align:right; white-space:nowrap; }
+.hi-sub{ color:#6b7280; font-size:12px; }
+.hi-vacio{ text-align:center; color:#6b7280; padding:18px !important; }
+.hi-datos{ display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:10px 18px; background:#fff; border:1px solid #e1e5ea; border-radius:12px; padding:12px 14px; margin-bottom:12px; }
+.hi-dato span{ display:block; font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:.03em; }
+.hi-dato b{ font-size:14px; color:#1d2733; }
+.hi-obs{ background:#fffbea; border:1px solid #f3e3a1; border-radius:10px; padding:8px 12px; margin-bottom:12px; font-size:13px; }
+.hi-detalle .hi-total td{ font-weight:bold; background:#f1f4f8; }
+.hi-acciones{ display:flex; justify-content:flex-end; margin-top:12px; }
+@media (max-width: 767px){
+  .hi-fecha{ flex:1 1 45%; } .hi-fecha input{ width:100%; }
+  table.hi-detalle td[data-label="#"]{ display:none; }
+  table.hi-tabla td[data-label="Guía / documento"]{ font-size:15px; border-bottom:1px solid var(--grid-line); padding-bottom:6px; margin-bottom:4px; }
+  table.data-grid tr.hi-total td::before{ display:none; }
+  table.data-grid tr.hi-total td:empty{ display:none; }
+  .hi-acciones .btn-classic{ width:100%; min-height:46px; }
+}

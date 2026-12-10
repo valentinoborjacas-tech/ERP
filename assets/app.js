@@ -6,7 +6,7 @@ const moduleNames = {
   stock: 'Stock',
   articulos: 'Artículos',
   ubicaciones: 'Ubicaciones',
-  historial: 'Historial',
+  historial: 'Historial de guías ingresadas',
   tickets: 'Tickets de fabricación',
   ordenes: 'Órdenes de despacho',
   devoluciones: 'Devoluciones de clientes',
@@ -24,7 +24,7 @@ const moduleIcons = {
 const moduleShort = { materiaprima: 'M. prima', planta: 'Planta', operario: 'Producción', miavance: 'Mi avance', ordenes: 'Órdenes', tickets: 'Tickets' };
 
 // Módulos que ya tienen su archivo modules/<nombre>.html + .js construidos.
-const builtModules = ['stock', 'articulos', 'tickets', 'ordenes', 'devoluciones', 'ubicaciones', 'materiaprima', 'miavance', 'operario', 'planta'];
+const builtModules = ['stock', 'articulos', 'historial', 'tickets', 'ordenes', 'devoluciones', 'ubicaciones', 'materiaprima', 'miavance', 'operario', 'planta'];
 
 let moduloActual = null;
 

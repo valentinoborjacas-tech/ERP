@@ -1,0 +1,47 @@
+<div class="module-title">Historial de guías ingresadas</div>
+<div class="module-subtitle">Cada guía que entra al almacén (productos y mangas) queda registrada aquí. Ábrela para ver qué se ingresó y cotejarla con la guía en papel.</div>
+
+<div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+  <div class="metric-card"><div class="metric-label">Guías en el periodo</div><div class="metric-value" id="hi-metric-guias">—</div></div>
+  <div class="metric-card"><div class="metric-label">Proveedores</div><div class="metric-value" id="hi-metric-prov">—</div></div>
+  <div class="metric-card"><div class="metric-label">Productos (unidades)</div><div class="metric-value" id="hi-metric-und">—</div></div>
+  <div class="metric-card"><div class="metric-label">Mangas (kg)</div><div class="metric-value" id="hi-metric-kg">—</div></div>
+</div>
+
+<div class="search-bar hi-filtros">
+  <div class="search-input-wrap">
+    <span>🔍</span>
+    <input type="text" id="hi-buscar" placeholder="Buscar por proveedor, N.º de guía, producto o cliente..." />
+  </div>
+  <select class="input-classic" id="hi-tipo" style="width:190px;">
+    <option value="proveedor">Guías de proveedor</option>
+    <option value="">Todos los ingresos</option>
+    <option value="productos">Solo productos</option>
+    <option value="mangas">Solo mangas</option>
+  </select>
+  <label class="hi-fecha">Desde <input type="date" class="input-classic" id="hi-desde"></label>
+  <label class="hi-fecha">Hasta <input type="date" class="input-classic" id="hi-hasta"></label>
+</div>
+
+<div class="table-scroll">
+  <table class="data-grid hi-tabla">
+    <thead>
+      <tr><th>Fecha</th><th>Guía / documento</th><th>Proveedor</th><th>Qué entró</th><th class="hi-num">Ítems</th><th class="hi-num">Total</th><th>Registró</th></tr>
+    </thead>
+    <tbody id="hi-tbody"><tr><td colspan="7">Cargando…</td></tr></tbody>
+  </table>
+</div>
+
+<div class="help-banner" style="margin-top:14px;">
+  <span>💡</span>
+  <span>Las guías de <b>productos</b> se registran en <b>Stock → Ingreso de mercadería</b>; las de <b>mangas</b>, en <b>Materia prima → Ingresar mangas</b> (las mangas del mismo proveedor, N.º de guía y día se juntan en una sola guía). Toca una fila para ver el detalle e imprimirlo.</span>
+</div>
+
+<!-- Detalle de una guía -->
+<div class="quick-panel ord-modal" id="hi-panel">
+  <div class="quick-panel-header">
+    <span class="quick-panel-title" id="hi-panel-titulo">—</span>
+    <button class="quick-panel-close" id="hi-panel-cerrar" title="Cerrar">✕</button>
+  </div>
+  <div id="hi-panel-cuerpo"></div>
+</div>

@@ -50,6 +50,7 @@ function doGet(e) {
   if (action === 'movimientos') return jsonResponse(getMovimientosData(e.parameter.id));
   if (action === 'tickets') return jsonResponse(getTicketsData(e.parameter.operario));
   if (action === 'devoluciones') return jsonResponse(getDevoluciones());
+  if (action === 'guias_ingresadas') return jsonResponse(getGuiasIngresadas());
   if (action === 'ordenes') return jsonResponse(getOrdenesData());
   if (action === 'orden_detalle') return jsonResponse(getOrdenDetalle(e.parameter.numero));
   if (action === 'despachos') return jsonResponse(getDespachos(e.parameter.numero));
@@ -339,14 +340,97 @@ function ingresoMercaderia(data) {
       ID_INGRESO: idIngreso, FECHA_REGISTRO: new Date(), FECHA_DOCUMENTO: data.fecha || '', ORIGEN: origen,
       DOCUMENTO: documento, PROVEEDOR: proveedor, CLIENTE: clientes.join(', '), OBSERVACION: data.observacion || '',
       USUARIO: data.usuario || 'almacenero', N_LINEAS: resultados.length, TOTAL_UNIDADES: total,
-      DETALLE: resultados.map(function (r) { return r.id + (r.cliente ? ' (' + r.cliente + ')' : '') + ' x' + r.cantidad + ' @' + r.ubicacion; }).join('; ')
+      DETALLE: resultados.map(function (r) { return r.id + (r.cliente ? ' (' + r.cliente + ')' : '') + ' x' + r.cantidad + ' @' + r.ubicacion; }).join('; '),
+      // Detalle exacto para el Historial (DETALLE es solo texto para leer en el Sheet)
+      LINEAS_JSON: JSON.stringify(resultados.map(function (r) {
+        return { id: r.id, descripcion: articulos[String(r.id)] || '', cliente: r.cliente, cantidad: r.cantidad, ubicacion: r.ubicacion };
+      }))
     };
+    asegurarColumna(hoja, 'LINEAS_JSON');
     const encabezados = hoja.getRange(1, 1, 1, hoja.getLastColumn()).getValues()[0].map(String);
     hoja.appendRow(encabezados.map(function (h) { return valores.hasOwnProperty(h) ? valores[h] : ''; }));
     return { ok: true, idIngreso: idIngreso, total: total, lineas: resultados };
   } finally {
     lock.releaseLock();
   }
+}
+
+// ====== HISTORIAL DE GUÍAS INGRESADAS ======
+// Junta los ingresos de productos (hoja INGRESOS) y las mangas que entraron con guía (hoja BOVINAS),
+// para tener el registro de cada guía de proveedor y poder cotejarla con el papel.
+function getGuiasIngresadas() {
+  const iso = function (v) { return v instanceof Date ? v.toISOString() : String(v || ''); };
+  const out = [];
+
+  // 1) Productos (Stock → Ingreso de mercadería)
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const hojaIng = ss.getSheetByName('INGRESOS');
+  if (hojaIng && hojaIng.getLastRow() > 1) {
+    const desc = {};
+    sheetToObjects(getSheet(SHEET_ARTICULOS)).forEach(function (a) { desc[String(a.ID)] = a.DESCRIPCION || ''; });
+    sheetToObjects(hojaIng).forEach(function (r) {
+      if (!r.ID_INGRESO) return;
+      let lineas = [];
+      try { lineas = JSON.parse(r.LINEAS_JSON || '[]'); } catch (e) { lineas = []; }
+      if (!lineas.length) lineas = detalleIngresoALineas(r.DETALLE);
+      lineas.forEach(function (l) { if (!l.descripcion) l.descripcion = desc[String(l.id)] || ''; });
+      out.push({
+        tipo: 'productos', id: String(r.ID_INGRESO), origen: String(r.ORIGEN || ''),
+        documento: String(r.DOCUMENTO || ''), proveedor: String(r.PROVEEDOR || ''), cliente: String(r.CLIENTE || ''),
+        fechaRegistro: iso(r.FECHA_REGISTRO), fechaDocumento: iso(r.FECHA_DOCUMENTO),
+        usuario: String(r.USUARIO || ''), observacion: String(r.OBSERVACION || ''),
+        total: Number(r.TOTAL_UNIDADES) || lineas.reduce(function (s, l) { return s + (Number(l.cantidad) || 0); }, 0),
+        unidad: 'und', lineas: lineas
+      });
+    });
+  }
+
+  // 2) Mangas (Materia prima → Ingresar mangas): una guía = mismo proveedor + N.º de guía + día
+  const bovSheet = getSheet(SHEET_BOVINAS);
+  if (bovSheet.getLastRow() > 1) {
+    const mat = {};
+    sheetToObjects(getSheet(SHEET_MATERIALES)).forEach(function (m) { mat[String(m.ID_MATERIAL || m.ID)] = m.DESCRIPCION || ''; });
+    const grupos = {};
+    sheetToObjects(bovSheet).forEach(function (b) {
+      const guia = String(b.GUIA || '').trim();
+      const origen = String(b.ORIGEN || '').trim();
+      if (!b.ID_BOVINA || (!guia && !origen)) return; // mangas antiguas sin datos de ingreso
+      const fecha = fechaIngresoBovina(b);
+      const dia = fecha ? String(fecha).slice(0, 10) : '';
+      const proveedor = String(b.PROVEEDOR || '').trim();
+      const k = [origen, proveedor.toUpperCase(), guia.toUpperCase(), dia].join('|');
+      if (!grupos[k]) {
+        grupos[k] = {
+          tipo: 'mangas', id: '', origen: origen === ORIGEN_GUIA ? 'Guía de proveedor' : (origen || 'Guía de proveedor'),
+          documento: guia, proveedor: proveedor, cliente: '', fechaRegistro: fecha, fechaDocumento: '',
+          usuario: String(b.ALMACENERO || ''), observacion: String(b.OBSERVACION || ''), total: 0, unidad: 'kg', lineas: []
+        };
+      }
+      const g = grupos[k];
+      g.lineas.push({
+        id: String(b.ID_BOVINA), idMaterial: String(b.ID_MATERIAL || ''), descripcion: mat[String(b.ID_MATERIAL || '')] || '',
+        cantidad: kg(b.PESO_INICIAL), pesoActual: kg(b.PESO_ACTUAL), estado: String(b.ESTADO || ''), ubicacion: String(b.ZONA || '')
+      });
+      g.total = kg(g.total + (Number(b.PESO_INICIAL) || 0));
+    });
+    Object.keys(grupos).forEach(function (k) {
+      const g = grupos[k];
+      g.id = g.lineas[0].id + (g.lineas.length > 1 ? ' … ' + g.lineas[g.lineas.length - 1].id : '');
+      out.push(g);
+    });
+  }
+
+  out.sort(function (a, b) { return String(b.fechaRegistro).localeCompare(String(a.fechaRegistro)); });
+  return out;
+}
+
+// Ingresos antiguos (sin LINEAS_JSON): "BOL-1 (LAP) x200 @UB-0003; BOL-2 x50 @UB-0004"
+function detalleIngresoALineas(detalle) {
+  return String(detalle || '').split(';').map(function (t) { return t.trim(); }).filter(Boolean).map(function (t) {
+    const m = t.match(/^(.+?)(?: \((.*)\))? x([\d.,]+)(?: @(.*))?$/);
+    if (!m) return { id: t, descripcion: '', cliente: '', cantidad: 0, ubicacion: '' };
+    return { id: m[1], descripcion: '', cliente: m[2] || '', cantidad: Number(String(m[3]).replace(',', '.')) || 0, ubicacion: m[4] || '' };
+  });
 }
 
 // ====== LÓGICA: MOVIMIENTOS (historial, opcionalmente filtrado por producto) ======
