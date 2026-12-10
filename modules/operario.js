@@ -79,8 +79,10 @@ window.initOperarioModule = function () {
   });
   document.getElementById('op-millares').addEventListener('input', opPintarInfoTicket);
   document.getElementById('op-tickets').addEventListener('click', (e) => {
+    const buscar = e.target.closest('[data-buscar-mat]');
+    if (buscar) { opBuscarMaterial(buscar.dataset.buscarMat); return; }
     const b = e.target.closest('[data-tk]');
-    if (b) empezarTicket(b.dataset.tk);
+    if (b) empezarTicket(b.dataset.tk, b.dataset.manga);
   });
 
   // Botones dentro de las listas (empezar, devolver, marcar)
@@ -145,13 +147,14 @@ function renderMisMangas() {
     return;
   }
   cont.innerHTML = opMisMangas.map((b, i) => {
-    const tk = opTickets.find((t) => opTicketAbierto(t) && (t.mangas || []).some((m) => m.id === b.idBovina));
+    const tk = opTickets.find((t) => opTicketAbierto(t) && (t.mangas || []).some((m) => m.id === b.idBovina)) ||
+      opTickets.find((t) => opTicketAbierto(t) && String(t.idMaterial) === String(b.idMaterial));
     return `
     <div class="op-item">
       <div class="op-item-info">
         <div class="op-item-titulo">${opEsc(b.idBovina)} <span class="op-item-mat">${opEsc(b.idMaterial)}</span></div>
         <div class="op-item-sub">${opKg(b.pesoActual).toFixed(2)} kg · ${opEsc(b.proveedor || 'sin proveedor')}</div>
-        ${tk ? `<div class="op-item-bolsa">🎫 ${opEsc(tk.numero)} → ${opEsc(tk.descripcion)} · ${opEsc(tk.cliente)}</div>` : ''}
+        ${tk ? `<div class="op-item-bolsa">🎫 Sirve para ${opEsc(tk.numero)} → ${opEsc(tk.descripcion)} · ${opEsc(tk.cliente)}</div>` : ''}
       </div>
       <div class="op-item-btns">
         <button class="btn-classic" data-op="devolver" data-id="${opEsc(b.idBovina)}" title="Devolver al almacén">Devolver</button>
@@ -171,8 +174,10 @@ function renderMisTickets() {
   const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
   cont.innerHTML = abiertos.map((t) => {
     const pct = t.millaresPedidos > 0 ? Math.min(100, (t.millaresProducidos / t.millaresPedidos) * 100) : 0;
-    const conPeso = (t.mangas || []).filter((m) => m.kg > 0);
-    const enMiEspacio = conPeso.filter((m) => opMisMangas.some((b) => b.idBovina === m.id));
+    // Mangas del material del ticket que el sellador ya llevó a su espacio (él elige cuál empezar)
+    const enMiEspacio = opMisMangas.filter((b) => String(b.idMaterial) === String(t.idMaterial) && Number(b.pesoActual) > 0);
+    const kgEnEspacio = enMiEspacio.reduce((s, b) => s + Number(b.pesoActual), 0);
+    const kgNecesita = t.kgPorMillar > 0 ? t.faltan * t.kgPorMillar : 0;
     const lim = t.fechaLimite ? new Date(t.fechaLimite + 'T00:00:00') : null;
     const dias = lim ? Math.round((lim - hoy) / 86400000) : null;
     const textoLim = dias === null ? '' : dias < 0 ? `⚠ Vencido hace ${-dias} día(s)` : dias === 0 ? '⏰ Para HOY' : dias === 1 ? 'Para mañana' : `Para el ${t.fechaLimite.split('-').reverse().join('/')}`;
@@ -186,22 +191,32 @@ function renderMisTickets() {
       </div>
       <div class="tk-barra"><div style="width:${pct.toFixed(0)}%"></div></div>
       <div class="op-ticket-sub"><b>${Math.round(t.millaresProducidos * 1000).toLocaleString('es-PE')}</b> de ${Math.round(t.millaresPedidos * 1000).toLocaleString('es-PE')} bolsas · faltan <b>${Math.round(t.faltan * 1000).toLocaleString('es-PE')}</b></div>
-      <div class="op-ticket-mangas">Mangas: ${conPeso.length ? conPeso.map((m) => `${opEsc(m.id)} (${opKg(m.kg).toFixed(1)} kg)`).join(', ') : '<b style="color:#c62828">ya no quedan mangas con peso — avisa para que agreguen</b>'}</div>
+      <div class="op-ticket-mangas">Material: <b>${opEsc(t.idMaterial)}</b>${kgNecesita ? ` · para lo que falta necesitas ≈ <b>${opKg(kgNecesita).toFixed(0)} kg</b> de manga` : ''}` +
+        `${enMiEspacio.length ? ` · en tu espacio tienes ${opKg(kgEnEspacio).toFixed(1)} kg` : ''}</div>
       ${t.observacion ? `<div class="op-ticket-sub">📝 ${opEsc(t.observacion)}</div>` : ''}
       <div class="op-ticket-btns">
-        <button class="btn-classic btn-ingreso" data-tk="${opEsc(t.numero)}" ${enMiEspacio.length ? '' : 'disabled style="opacity:.5"'}>▶ Empezar ${enMiEspacio.length ? enMiEspacio[0].id : ''}</button>
+        ${enMiEspacio.map((b) => `<button class="btn-classic btn-ingreso" data-tk="${opEsc(t.numero)}" data-manga="${opEsc(b.idBovina)}">▶ Empezar con ${opEsc(b.idBovina)} (${opKg(b.pesoActual).toFixed(1)} kg)</button>`).join('')}
+        <button class="btn-classic" data-buscar-mat="${opEsc(t.idMaterial)}">🔍 ${enMiEspacio.length ? 'Llevar más' : 'Elegir'} mangas de ${opEsc(t.idMaterial)}</button>
       </div>
     </div>`;
   }).join('');
 }
 
-// Empieza la siguiente manga del ticket que está en el espacio del sellador
-function empezarTicket(numero) {
+// Empieza el ticket con la manga que eligió el sellador
+function empezarTicket(numero, idManga) {
   const t = opTicketDe(numero);
-  if (!t) return;
-  const manga = (t.mangas || []).find((m) => m.kg > 0 && opMisMangas.some((b) => b.idBovina === m.id));
-  if (!manga) { alert('Las mangas de este ticket no están en tu espacio. Avisa a tu jefe.'); return; }
-  iniciarTarea(manga.id, t.numero);
+  if (!t || !idManga) return;
+  iniciarTarea(idManga, t.numero);
+}
+
+// Muestra abajo las mangas libres del material del ticket para llevarlas al espacio
+function opBuscarMaterial(idMaterial) {
+  const input = document.getElementById('op-codigo');
+  input.value = idMaterial;
+  document.getElementById('op-sugerencias').style.display = 'none';
+  cargarBovinasOp();
+  const lista = document.getElementById('op-bovinas-lista');
+  if (lista && lista.scrollIntoView) lista.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 // ---------- Mangas disponibles para llevar ----------
@@ -339,23 +354,33 @@ function calcularCierre() {
   }
 }
 
-function iniciarTarea(idManga, idTicket) {
+function iniciarTarea(idManga, idTicket, confirmarMaterial) {
   const manga = opMisMangas.find((b) => b.idBovina === idManga);
   if (!manga) return;
   // Si la manga es de un ticket abierto, la corrida queda ligada a él
-  const tk = idTicket ? opTicketDe(idTicket)
+  let tk = idTicket ? opTicketDe(idTicket)
     : opTickets.find((t) => opTicketAbierto(t) && (t.mangas || []).some((m) => m.id === idManga));
-  if (!confirm(tk
+  if (!tk && !confirmarMaterial) {
+    // Empezó desde "Mis mangas": si tiene un ticket de ese material, se pregunta si es para el ticket
+    const candidato = opTickets.find((t) => opTicketAbierto(t) && String(t.idMaterial) === String(manga.idMaterial));
+    if (candidato && confirm(`Tienes el ticket ${candidato.numero} con este material:\n${candidato.descripcion} · ${candidato.cliente}\n` +
+      `Faltan ${Math.round(candidato.faltan * 1000).toLocaleString('es-PE')} bolsas.\n\n¿Esta manga es para ese ticket?\n\n(Aceptar = sí, para el ticket · Cancelar = corrida normal)`)) tk = candidato;
+  }
+  if (!confirmarMaterial && !confirm(tk
     ? `¿Empezar el ticket ${tk.numero} con la manga ${idManga}?\n\nBolsa: ${tk.descripcion}\nCliente: ${tk.cliente}\nFaltan ${Math.round(tk.faltan * 1000).toLocaleString('es-PE')} bolsas.`
     : `¿Empezar a sellar la manga ${idManga}?`)) return;
 
   fetch(API_URL, {
     method: 'POST',
     body: JSON.stringify({ action: 'iniciar_produccion', operario: opNombre, id_manga: idManga, proveedor: manga.proveedor || '',
-      id_ticket: tk ? tk.numero : '' })
+      id_ticket: tk ? tk.numero : '', confirmar_material: confirmarMaterial === true })
   })
     .then((r) => r.json())
     .then((res) => {
+      if (res.requiereConfirmar) {
+        if (confirm(`⚠ ${res.error}\n\n¿Usarla igual para el ticket?`)) iniciarTarea(idManga, tk ? tk.numero : idTicket, true);
+        return;
+      }
       if (res.ok) {
         opTarea = {
           idProduccion: res.idProduccion, idManga: idManga, idMaterial: manga.idMaterial,

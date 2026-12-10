@@ -49,6 +49,7 @@ function doGet(e) {
   if (action === 'articulos') return jsonResponse(sheetToObjects(getSheet(SHEET_ARTICULOS)));
   if (action === 'movimientos') return jsonResponse(getMovimientosData(e.parameter.id));
   if (action === 'tickets') return jsonResponse(getTicketsData(e.parameter.operario));
+  if (action === 'devoluciones') return jsonResponse(getDevoluciones());
   if (action === 'ordenes') return jsonResponse(getOrdenesData());
   if (action === 'orden_detalle') return jsonResponse(getOrdenDetalle(e.parameter.numero));
   if (action === 'despachos') return jsonResponse(getDespachos(e.parameter.numero));
@@ -70,6 +71,8 @@ function doPost(e) {
     if (data.action === 'ingreso_mercaderia') return jsonResponse(ingresoMercaderia(data));
     if (data.action === 'crear_articulo') return jsonResponse(crearArticulo(data));
     if (data.action === 'nuevo_ticket') return jsonResponse(nuevoTicket(data));
+    if (data.action === 'registrar_devolucion') return jsonResponse(registrarDevolucion(data));
+    if (data.action === 'decidir_devolucion') return jsonResponse(decidirDevolucion(data));
     if (data.action === 'eliminar_ticket') return jsonResponse(eliminarTicket(data.numero, data.usuario));
     if (data.action === 'actualizar_ticket') return jsonResponse(actualizarTicket(data));
     if (data.action === 'crear_orden') return jsonResponse(crearOrden(data));
@@ -1407,6 +1410,12 @@ function iniciarProduccion(data) {
     if (data.id_ticket) {
       ticket = ticketsAbiertos().find(function (t) { return String(t.NUMERO) === String(data.id_ticket); }) || null;
       if (!ticket) return { ok: false, error: 'El ticket ' + data.id_ticket + ' ya no está abierto.' };
+      // El sellador elige sus mangas: se avisa si no es el material del ticket
+      const matTicket = String(ticket.ID_MATERIAL || '').trim();
+      if (matTicket && String(row[colMaterial]) !== matTicket && data.confirmar_material !== true) {
+        return { ok: false, requiereConfirmar: true,
+                 error: 'La manga ' + data.id_manga + ' es de ' + row[colMaterial] + ', pero el ticket ' + ticket.NUMERO + ' pide ' + matTicket + '.' };
+      }
     } else {
       ticket = ticketDeManga(data.id_manga, operario);
     }
@@ -1423,6 +1432,7 @@ function iniciarProduccion(data) {
       const cTicket = asegurarColumna(prodSheet, 'ID_TICKET');
       prodSheet.getRange(prodSheet.getLastRow(), cTicket).setValue(ticket.NUMERO);
       if (String(ticket.ESTADO) === 'PENDIENTE') ponerEstadoTicket(ticket.NUMERO, 'EN PROCESO');
+      agregarMangaATicket(ticket.NUMERO, String(data.id_manga));
     }
 
     invalidarCacheStock();
@@ -1958,14 +1968,52 @@ function calcularAlcanceTicket(idArticulo, idMaterial, millares, mangasIds, oper
     return { id: id, kg: kg(b.PESO_ACTUAL), estado: est, reservadaPor: res };
   });
 
-  // Stock libre del material (sin contar las elegidas ni las de otros tickets)
+  // Stock libre del material: las disponibles y las que el sellador ya tiene en su espacio
+  // (sin contar las elegidas ni las que están en otros tickets)
   let kgLibre = 0, nLibre = 0;
   bovinas.forEach(function (b) {
     const id = String(b.ID_BOVINA);
     if (String(b.ID_MATERIAL) !== idMaterial || elegidas.indexOf(id) !== -1 || enOtrosTickets[id]) return;
-    if (String(b.ESTADO) !== 'Disponible' || !(numTk(b.PESO_ACTUAL) > 0)) return;
+    const est = String(b.ESTADO);
+    const delSellador = est === 'Reservada' && op && String(b.RESERVADA_POR || '').trim().toUpperCase() === op;
+    if ((est !== 'Disponible' && !delSellador) || !(numTk(b.PESO_ACTUAL) > 0)) return;
     kgLibre += numTk(b.PESO_ACTUAL); nLibre++;
   });
+
+  // Lo que todavía necesitan los otros tickets abiertos del mismo material se descuenta del stock libre,
+  // para que dos tickets no cuenten con las mismas mangas
+  let kgComprometido = 0, ticketsComprometidos = 0;
+  if (idMaterial) {
+    // Mangas de este material que otros selladores ya tienen en su espacio (no están en el stock libre de este cálculo)
+    const enEspacioDe = {};
+    bovinas.forEach(function (b) {
+      const id = String(b.ID_BOVINA);
+      if (String(b.ID_MATERIAL) !== idMaterial || enOtrosTickets[id] || String(b.ESTADO) !== 'Reservada' || !(numTk(b.PESO_ACTUAL) > 0)) return;
+      const quien = String(b.RESERVADA_POR || '').trim().toUpperCase();
+      if (quien && quien !== op) enEspacioDe[quien] = (enEspacioDe[quien] || 0) + numTk(b.PESO_ACTUAL);
+    });
+    const necesitaPorSellador = {};
+    getTicketsData().forEach(function (t) {
+      if (TICKET_ESTADOS_ABIERTOS.indexOf(t.estado) === -1 || String(t.idMaterial) !== idMaterial) return;
+      if (excluirTicket && t.numero === excluirTicket) return;
+      const kpmT = t.kgPorMillar || r.kgPorMillar;
+      if (!(kpmT > 0) || !(t.faltan > 0)) return;
+      // Sus mangas listadas ya no cuentan como libres: solo se descuenta lo que les falta aparte de ellas
+      const kgPropias = t.mangas.reduce(function (s, m) { return s + (enOtrosTickets[m.id] ? (Number(m.kg) || 0) : 0); }, 0);
+      const falta = Math.max(0, (t.faltan * kpmT) / factorUtil - kgPropias);
+      if (falta > 0) {
+        const quien = String(t.operario || '').trim().toUpperCase();
+        necesitaPorSellador[quien] = (necesitaPorSellador[quien] || 0) + falta;
+        ticketsComprometidos++;
+      }
+    });
+    // Lo que cada sellador ya tiene en su espacio cubre primero lo de sus tickets
+    Object.keys(necesitaPorSellador).forEach(function (quien) {
+      kgComprometido += Math.max(0, necesitaPorSellador[quien] - (enEspacioDe[quien] || 0));
+    });
+  }
+  kgComprometido = Math.min(kgComprometido, kgLibre);
+  kgLibre -= kgComprometido;
 
   const kpm = r.kgPorMillar;
   const millaresElegidas = kpm ? (kgElegidas * factorUtil) / kpm : 0;
@@ -1975,6 +2023,16 @@ function calcularAlcanceTicket(idArticulo, idMaterial, millares, mangasIds, oper
   if (!kpm) {
     veredicto = 'sin_historial';
     mensaje = 'No hay corridas anteriores de esta bolsa ni de este material para calcular cuánto rinde la manga. Revisa a ojo que alcance.';
+  } else if (!elegidas.length) {
+    // Sin mangas elegidas (las elige el sellador): se compara con el stock del material
+    if (millaresLibres + 1e-9 >= pedido) {
+      veredicto = 'alcanza';
+      mensaje = 'Hay mangas suficientes de ' + idMaterial + ': rinden ≈ ' + redondear1(millaresLibres) + ' millares para ' + redondear1(pedido) + ' pedidos.';
+    } else {
+      veredicto = 'no_alcanza';
+      mensaje = 'NO HAY SUFICIENTES MANGAS de ' + idMaterial + ': salen ≈ ' + redondear1(millaresLibres) + ' de ' + redondear1(pedido) +
+        ' millares. Faltan ≈ ' + kg(kgNecesarios - kgLibre) + ' kg de material.';
+    }
   } else if (millaresElegidas + 1e-9 >= pedido) {
     veredicto = 'alcanza';
     mensaje = 'Las mangas elegidas alcanzan: rinden ≈ ' + redondear1(millaresElegidas) + ' millares para ' + redondear1(pedido) + ' pedidos.';
@@ -1994,7 +2052,8 @@ function calcularAlcanceTicket(idArticulo, idMaterial, millares, mangasIds, oper
     idMaterial: idMaterial, rendimiento: r,
     millaresPedidos: pedido, kgNecesarios: kg(kgNecesarios),
     mangas: detalleElegidas, kgElegidas: kg(kgElegidas), millaresElegidas: redondear1(millaresElegidas),
-    stockLibre: { kg: kg(kgLibre), mangas: nLibre, millares: redondear1(millaresLibres) }
+    stockLibre: { kg: kg(kgLibre), mangas: nLibre, millares: redondear1(millaresLibres),
+                  kgComprometido: kg(kgComprometido), ticketsComprometidos: ticketsComprometidos }
   };
 }
 function redondear1(x) { return Math.round((Number(x) || 0) * 10) / 10; }
@@ -2105,7 +2164,9 @@ function nuevoTicket(data) {
   if (!idArticulo) return { ok: false, error: 'Elige la bolsa a producir.' };
   if (!(millares > 0)) return { ok: false, error: 'Indica cuántos millares.' };
   if (!operario) return { ok: false, error: 'Elige el sellador.' };
-  if (!mangas.length) return { ok: false, error: 'Elige al menos una manga.' };
+  // Las mangas son opcionales: normalmente las elige el sellador al empezar; basta con el material
+  const idMaterialPedido = String(data.id_material || '').trim();
+  if (!mangas.length && !idMaterialPedido) return { ok: false, error: 'Elige el material de la manga.' };
   if (mangas.length > 30) return { ok: false, error: 'Máximo 30 mangas por ticket.' };
   const fechaLimite = String(data.fecha_limite || '').trim();
   if (fechaLimite && !/^\d{4}-\d{2}-\d{2}$/.test(fechaLimite)) return { ok: false, error: 'Fecha límite inválida.' };
@@ -2113,7 +2174,11 @@ function nuevoTicket(data) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const calc = calcularAlcanceTicket(idArticulo, '', millares, mangas, operario);
+    const calc = calcularAlcanceTicket(idArticulo, mangas.length ? '' : idMaterialPedido, millares, mangas, operario);
+    if (!calc.idMaterial) return { ok: false, error: 'Elige el material de la manga.' };
+    if (!mangas.length && !sheetToObjects(getSheet(SHEET_MATERIALES)).some(function (m) { return String(m.ID_MATERIAL || m.ID) === calc.idMaterial; })) {
+      return { ok: false, error: 'El material ' + calc.idMaterial + ' no existe.' };
+    }
     if (!calc.ok) return calc;
     if (calc.problemas.length) return { ok: false, error: 'Revisa las mangas:\n' + calc.problemas.join('\n') };
     const materiales = {};
@@ -2255,6 +2320,20 @@ function ticketDeManga(idManga, operario) {
   }) || null;
 }
 
+// Anota en el ticket la manga que el sellador empezó (queda el registro de qué mangas se usaron)
+function agregarMangaATicket(numero, idManga) {
+  const sh = getHojaTickets();
+  const values = sh.getDataRange().getValues();
+  const h = values[0].map(String);
+  const cM = h.indexOf('MANGAS');
+  for (let k = 1; k < values.length; k++) {
+    if (String(values[k][h.indexOf('NUMERO')]) !== String(numero)) continue;
+    const lista = listaMangas(values[k][cM]);
+    if (lista.indexOf(idManga) === -1) sh.getRange(k + 1, cM + 1).setValue(lista.concat([idManga]).join(', '));
+    return;
+  }
+}
+
 function ponerEstadoTicket(numero, estado, nota) {
   const sh = getHojaTickets();
   const values = sh.getDataRange().getValues();
@@ -2275,8 +2354,13 @@ function actualizarAvanceTicket(numero) {
   const t = getTicketsData().find(function (x) { return x.numero === numero; });
   if (!t) return null;
   let completado = false;
-  // Se completa solo al llegar a lo pedido; o si ya está dentro de la tolerancia y no le quedan mangas con peso
-  const quedanMangas = t.mangas.some(function (m) { return m.kg > 0; });
+  // Se completa solo al llegar a lo pedido; o si ya está dentro de la tolerancia y al sellador no le quedan
+  // mangas con peso de ese material en su espacio
+  const op = String(t.operario || '').trim().toUpperCase();
+  const quedanMangas = sheetToObjects(getSheet(SHEET_BOVINAS)).some(function (b) {
+    return String(b.ID_MATERIAL) === String(t.idMaterial) && String(b.ESTADO) === 'Reservada' &&
+      String(b.RESERVADA_POR || '').trim().toUpperCase() === op && numTk(b.PESO_ACTUAL) > 0;
+  });
   const llego = t.millaresProducidos + 1e-9 >= t.millaresPedidos;
   const enTolerancia = t.millaresProducidos + 1e-9 >= t.minimo && !quedanMangas;
   if (TICKET_ESTADOS_ABIERTOS.indexOf(t.estado) !== -1 && t.millaresPedidos > 0 && (llego || enTolerancia)) {
@@ -2287,4 +2371,151 @@ function actualizarAvanceTicket(numero) {
   }
   return { numero: numero, pedidos: t.millaresPedidos, producidos: t.millaresProducidos, faltan: t.faltan, completado: completado,
            descripcion: t.descripcion, cliente: t.cliente };
+}
+
+// =====================================================================================
+// DEVOLUCIONES DE CLIENTES
+// Cobranzas registra lo que el cliente devolvió en una guía. Aquí queda "POR DECIDIR" y el almacén
+// decide qué hacer con la mercadería: vuelve al stock (ingreso "Devolución de cliente") o se descarta.
+// La reposición al cliente es aparte: si cobranzas pide reponer, crea su propia orden de despacho.
+// =====================================================================================
+const DEVOLUCION_HEADERS = ['ID', 'FECHA', 'CLIENTE', 'ORDEN', 'GUIA', 'ID_ARTICULO', 'DESCRIPCION', 'CANTIDAD', 'MOTIVO',
+  'REPONER', 'REGISTRADO_POR', 'ID_COBRANZAS', 'ESTADO', 'DECIDIDO_POR', 'FECHA_DECISION', 'NOTA_DECISION', 'ID_INGRESO'];
+const DEV_POR_DECIDIR = 'POR DECIDIR';
+const DEV_AL_STOCK = 'VUELVE AL STOCK';
+const DEV_DESCARTADA = 'DESCARTADA';
+
+function getHojaDevoluciones() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sh = ss.getSheetByName('DEVOLUCIONES');
+  if (!sh) {
+    sh = ss.insertSheet('DEVOLUCIONES');
+    sh.appendRow(DEVOLUCION_HEADERS);
+    sh.setFrozenRows(1);
+  }
+  DEVOLUCION_HEADERS.forEach(function (h) { asegurarColumna(sh, h); });
+  return sh;
+}
+
+function getDevoluciones() {
+  return sheetToObjects(getHojaDevoluciones())
+    .filter(function (d) { return d.ID; })
+    .map(function (d) {
+      return {
+        id: String(d.ID), fecha: fechaIso(d.FECHA), cliente: d.CLIENTE || '', orden: d.ORDEN || '', guia: d.GUIA || '',
+        idArticulo: String(d.ID_ARTICULO || ''), descripcion: d.DESCRIPCION || '', cantidad: Number(d.CANTIDAD) || 0,
+        motivo: d.MOTIVO || '', reponer: String(d.REPONER).toUpperCase() === 'SI', registradoPor: d.REGISTRADO_POR || '',
+        idCobranzas: String(d.ID_COBRANZAS || ''), estado: String(d.ESTADO || DEV_POR_DECIDIR),
+        decididoPor: d.DECIDIDO_POR || '', fechaDecision: fechaIso(d.FECHA_DECISION), notaDecision: d.NOTA_DECISION || '',
+        idIngreso: d.ID_INGRESO || ''
+      };
+    })
+    .sort(function (a, b) {
+      const pa = a.estado === DEV_POR_DECIDIR ? 0 : 1, pb = b.estado === DEV_POR_DECIDIR ? 0 : 1;
+      return pa - pb || String(b.fecha).localeCompare(String(a.fecha));
+    });
+}
+
+/**
+ * data: { cliente, orden, guia, motivo, reponer, usuario, id_cobranzas,
+ *         lineas: [{ id_articulo, descripcion, cantidad }] }
+ * Si ya se registró esa devolución (mismo id_cobranzas), no la duplica.
+ */
+function registrarDevolucion(data) {
+  const lineas = (data.lineas || []).filter(function (l) { return Number(l.cantidad) > 0; });
+  if (!lineas.length) return { ok: false, error: 'No hay productos devueltos.' };
+  const idCob = String(data.id_cobranzas || '').trim();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getHojaDevoluciones();
+    if (idCob) {
+      const ya = sheetToObjects(sh).filter(function (d) { return String(d.ID_COBRANZAS) === idCob; });
+      if (ya.length) return { ok: true, ids: ya.map(function (d) { return String(d.ID); }), yaExistia: true };
+    }
+    const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+    let siguiente = parseInt(siguienteNumero(sh, 'ID', 'DEV-').replace('DEV-', ''), 10);
+    const ahora = new Date();
+    const ids = [];
+    lineas.forEach(function (l) {
+      const id = 'DEV-' + String(siguiente++).padStart(4, '0');
+      const v = {
+        ID: id, FECHA: ahora, CLIENTE: String(data.cliente || '').trim(), ORDEN: String(data.orden || '').trim(),
+        GUIA: String(data.guia || '').trim(), ID_ARTICULO: String(l.id_articulo || '').trim(),
+        DESCRIPCION: String(l.descripcion || '').trim(), CANTIDAD: Number(l.cantidad),
+        MOTIVO: String(data.motivo || '').trim().slice(0, 200), REPONER: data.reponer ? 'SI' : 'NO',
+        REGISTRADO_POR: String(data.usuario || '').trim(), ID_COBRANZAS: idCob, ESTADO: DEV_POR_DECIDIR
+      };
+      sh.appendRow(headers.map(function (h) { return v.hasOwnProperty(h) ? v[h] : ''; }));
+      ids.push(id);
+    });
+    return { ok: true, ids: ids };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * El almacén decide qué pasa con la mercadería devuelta.
+ * data: { id, decision: 'stock' | 'descartar', usuario, nota }
+ *  - stock: entra al stock como "Devolución de cliente" (en Palets en piso, hasta que se ubique)
+ *  - descartar: no entra al stock (se anota el motivo)
+ */
+function decidirDevolucion(data) {
+  const id = String(data.id || '').trim();
+  const decision = String(data.decision || '');
+  const usuario = String(data.usuario || '').trim() || 'almacenero';
+  const nota = String(data.nota || '').trim().slice(0, 200);
+  if (['stock', 'descartar'].indexOf(decision) === -1) return { ok: false, error: 'Elige si vuelve al stock o se descarta.' };
+  if (decision === 'descartar' && !nota) return { ok: false, error: 'Escribe por qué se descarta.' };
+
+  const sh = getHojaDevoluciones();
+  let h, c, fila = -1, row;
+  // Se toma la devolución con candado (estado PROCESANDO) para que un doble clic no la ingrese dos veces
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const values = sh.getDataRange().getValues();
+    h = values[0].map(String);
+    c = function (n) { return h.indexOf(n); };
+    for (let k = 1; k < values.length; k++) { if (String(values[k][c('ID')]) === id) { fila = k; break; } }
+    if (fila === -1) return { ok: false, error: 'No se encontró la devolución ' + id };
+    row = values[fila];
+    if (String(row[c('ESTADO')]) !== DEV_POR_DECIDIR) return { ok: false, error: 'Esa devolución ya se decidió: ' + row[c('ESTADO')] };
+    if (decision === 'stock' && !String(row[c('ID_ARTICULO')] || '').trim()) {
+      return { ok: false, error: 'Esta devolución no tiene ID de producto: no se puede ingresar al stock. Descártala o ingrésala a mano.' };
+    }
+    sh.getRange(fila + 1, c('ESTADO') + 1).setValue('PROCESANDO');
+  } finally {
+    lock.releaseLock();
+  }
+
+  let idIngreso = '';
+  if (decision === 'stock') {
+    const idArt = String(row[c('ID_ARTICULO')] || '').trim();
+    let ing;
+    try {
+      ing = ingresoMercaderia({
+      origen: 'Devolución de cliente', documento: id + (row[c('GUIA')] ? ' · Guía ' + row[c('GUIA')] : ''),
+      observacion: 'Devolución de ' + row[c('CLIENTE')] + (row[c('MOTIVO')] ? ' · ' + row[c('MOTIVO')] : '') + (nota ? ' · ' + nota : ''),
+      usuario: usuario,
+      lineas: [{ id_articulo: idArt, cantidad: Number(row[c('CANTIDAD')]), almacen: ALMACEN_PISO, referencia: 'DEVOLUCION' }]
+      });
+    } catch (e) {
+      ing = { ok: false, error: e.message };
+    }
+    if (!ing.ok) {
+      sh.getRange(fila + 1, c('ESTADO') + 1).setValue(DEV_POR_DECIDIR); // se deja como estaba para volver a intentar
+      return ing;
+    }
+    idIngreso = ing.idIngreso;
+    invalidarCacheStock();
+  }
+  const set = function (n, v) { sh.getRange(fila + 1, c(n) + 1).setValue(v); };
+  set('ESTADO', decision === 'stock' ? DEV_AL_STOCK : DEV_DESCARTADA);
+  set('DECIDIDO_POR', usuario);
+  set('FECHA_DECISION', new Date());
+  set('NOTA_DECISION', nota);
+  if (idIngreso) set('ID_INGRESO', idIngreso);
+  return { ok: true, estado: decision === 'stock' ? DEV_AL_STOCK : DEV_DESCARTADA, idIngreso: idIngreso };
 }

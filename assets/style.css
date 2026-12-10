@@ -1015,3 +1015,21 @@ html.modal-abierto, body.modal-abierto{ overflow:hidden; }
   html.modal-abierto, body.modal-abierto{ overflow:visible; }
   #ord-backdrop{ display:none !important; }
 }
+
+/* ===== Devoluciones de clientes ===== */
+.dev-aviso{
+  display:flex; align-items:center; gap:10px; cursor:pointer; margin:0 0 14px;
+  background:#fff4e0; border:2px solid #f0b54a; border-radius:12px; padding:10px 14px; color:#7a4b00; font-size:14px;
+}
+.dev-aviso .ti{ font-size:22px; }
+.dev-aviso span{ flex:1; }
+.dev-aviso-ver{ white-space:nowrap; color:#0a3d7a; }
+.dev-aviso:hover{ background:#ffedcc; }
+.dv-lista{ display:flex; flex-direction:column; gap:10px; }
+.dv-item{ background:#fff; border:1px solid #e1e5ea; border-left:5px solid #9aa4b2; border-radius:12px; padding:12px 14px; }
+.dv-item.pendiente{ border-left-color:#e0a100; }
+.dv-head{ display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; }
+.dv-titulo{ font-size:16px; color:#1d2733; }
+.dv-sub{ font-size:13px; color:#5b6472; margin-top:3px; }
+.dv-btns{ display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.dv-btns .btn-classic{ flex:1 1 160px; min-height:46px; font-size:15px; font-weight:700; }

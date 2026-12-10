@@ -1,17 +1,15 @@
 // Tickets de Fabricación — corrida por pedido.
-// Se crea el ticket con: bolsa (ID del catálogo, que ya trae el cliente), millares, material, mangas y sellador.
-// El servidor calcula con las últimas corridas cuántos kg por millar gasta esa bolsa y avisa si las mangas no alcanzan.
+// Se crea el ticket con: bolsa (ID del catálogo, que ya trae el cliente), millares, material y sellador.
+// Las mangas las elige el sellador al empezar. El servidor calcula con las últimas corridas cuántos kg por
+// millar gasta esa bolsa y avisa si el stock libre del material no alcanza.
 let ticketsData = [];
 let tkArticulos = [];
 let tkMateriales = [];
-let tkBovinas = [];             // mangas del material elegido
-let tkElegidas = new Set();     // mangas marcadas para el ticket
+let tkBolsaActual = null;       // bolsa para la que se armó la lista de materiales
 let tkCalculo = null;           // último cálculo del servidor
 let tkCalcTimer = null;
 let tkCalcSeq = 0;
 let tkDetalle = null;           // ticket abierto en el panel de detalle
-let tkDetalleBovinas = [];
-let tkDetalleSel = new Set();
 
 const TK_SELLADORES = ['HECTOR', 'MAURO', 'SAMIR', 'NELSON', 'ERIKA', 'GRACIELA', 'VALENTINO'];
 const tkEsc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -46,19 +44,12 @@ window.initTicketsModule = function () {
   document.getElementById('new-ticket-confirm').addEventListener('click', () => crearTicketNuevo(false));
 
   document.getElementById('nt-cliente').addEventListener('change', tkPintarBolsas);
-  document.getElementById('nt-articulo').addEventListener('change', tkElegirBolsa);
-  document.getElementById('nt-material').addEventListener('change', tkCargarMangas);
+  // El ID se puede escribir a mano o elegir de la lista (filtra por cliente si se eligió)
+  document.getElementById('nt-articulo').addEventListener('input', () => { if (tkArticuloSel() !== tkBolsaActual) tkElegirBolsa(); });
+  document.getElementById('nt-articulo').addEventListener('change', () => { if (tkArticuloSel() !== tkBolsaActual) tkElegirBolsa(); else tkAyudaBolsa(); });
+  document.getElementById('nt-material').addEventListener('change', () => tkPedirCalculo(true));
   document.getElementById('nt-millares').addEventListener('input', () => { tkAyudaMillares(); tkPedirCalculo(); });
-  document.getElementById('nt-operario').addEventListener('change', () => { tkPintarMangas(); tkPedirCalculo(); });
-  document.getElementById('nt-auto-mangas').addEventListener('click', tkElegirAutomatico);
-  document.getElementById('nt-mangas').addEventListener('change', (e) => {
-    const chk = e.target.closest('input[type="checkbox"][data-id]');
-    if (!chk) return;
-    if (chk.checked) tkElegidas.add(chk.dataset.id); else tkElegidas.delete(chk.dataset.id);
-    chk.closest('.op-item').classList.toggle('marcada', chk.checked);
-    tkResumenMangas();
-    tkPedirCalculo();
-  });
+  document.getElementById('nt-operario').addEventListener('change', () => tkPedirCalculo());
 
   document.getElementById('tickets-tbody').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-numero]');
@@ -66,13 +57,6 @@ window.initTicketsModule = function () {
   });
   document.getElementById('tk-detalle-close').addEventListener('click', () => { document.getElementById('tk-detalle-panel').classList.remove('show'); tkDetalle = null; });
   document.getElementById('tk-detalle-body').addEventListener('click', manejarDetalleClick);
-  document.getElementById('tk-detalle-body').addEventListener('change', (e) => {
-    const chk = e.target.closest('input[type="checkbox"][data-add]');
-    if (!chk) return;
-    if (chk.checked) tkDetalleSel.add(chk.dataset.add); else tkDetalleSel.delete(chk.dataset.add);
-    const b = document.getElementById('tk-det-agregar');
-    if (b) { b.disabled = !tkDetalleSel.size; b.textContent = tkDetalleSel.size ? `Agregar ${tkDetalleSel.size} manga(s) al ticket` : 'Agregar mangas'; }
-  });
 };
 
 /* ---------------- Lista ---------------- */
@@ -165,7 +149,8 @@ function tkPintarClientes() {
   const previo = sel.value;
   const clientes = [...new Set(tkArticulos.map((a) => String(a.CLIENTE || '').trim() || 'SIN CLIENTE'))].sort((a, b) => a.localeCompare(b, 'es'));
   sel.innerHTML = '<option value="">— Elige el cliente —</option>' + clientes.map((c) => `<option value="${tkEsc(c)}">${tkEsc(c)}</option>`).join('');
-  if (previo && clientes.includes(previo)) { sel.value = previo; tkPintarBolsas(); }
+  if (previo && clientes.includes(previo)) sel.value = previo;
+  tkPintarBolsas();
 }
 
 function tkMedida(a) {
@@ -173,16 +158,27 @@ function tkMedida(a) {
   return [a.ANCHO, a.LARGO].filter(v).map(tkNum).join('×') + (v(a.ESPESOR) ? ' · ' + tkNum(a.ESPESOR) : '') + (v(a.LITRAJE) ? ' · ' + tkNum(a.LITRAJE) + ' L' : '');
 }
 
+const tkClienteDe = (a) => String(a.CLIENTE || '').trim() || 'SIN CLIENTE';
+
+// Lista de sugerencias del ID: las bolsas del cliente elegido, o todas si no hay cliente
 function tkPintarBolsas() {
   const cliente = document.getElementById('nt-cliente').value;
-  const sel = document.getElementById('nt-articulo');
-  if (!cliente) { sel.innerHTML = '<option value="">— Primero elige el cliente —</option>'; sel.disabled = true; tkElegirBolsa(); return; }
-  const lista = tkArticulos.filter((a) => (String(a.CLIENTE || '').trim() || 'SIN CLIENTE') === cliente)
+  const lista = tkArticulos.filter((a) => !cliente || tkClienteDe(a) === cliente)
     .sort((a, b) => tkNum(a.LITRAJE) - tkNum(b.LITRAJE) || String(a.DESCRIPCION).localeCompare(String(b.DESCRIPCION)));
-  sel.innerHTML = '<option value="">— Elige la bolsa —</option>' +
-    lista.map((a) => `<option value="${tkEsc(a.ID)}">${tkEsc(a.ID)} · ${tkEsc(a.DESCRIPCION)} — ${tkEsc(tkMedida(a))}</option>`).join('');
-  sel.disabled = false;
-  tkElegirBolsa();
+  document.getElementById('nt-articulos-lista').innerHTML =
+    lista.map((a) => `<option value="${tkEsc(a.ID)}">${tkEsc(a.DESCRIPCION)} — ${tkEsc(tkMedida(a))}${cliente ? '' : ' · ' + tkEsc(tkClienteDe(a))}</option>`).join('');
+  // Si la bolsa escrita es de otro cliente, se limpia
+  const a = tkArticuloSel();
+  if (a && cliente && tkClienteDe(a) !== cliente) document.getElementById('nt-articulo').value = '';
+  if (tkArticuloSel() !== tkBolsaActual) tkElegirBolsa(); else tkAyudaBolsa();
+}
+
+function tkAyudaBolsa() {
+  const txt = document.getElementById('nt-articulo').value.trim();
+  const a = tkArticuloSel();
+  const ayuda = document.getElementById('nt-articulo-ayuda');
+  if (a) ayuda.innerHTML = `✔ <b>${tkEsc(a.DESCRIPCION)}</b> — ${tkEsc(tkMedida(a))} · Cliente: <b>${tkEsc(tkClienteDe(a))}</b>`;
+  else ayuda.innerHTML = txt ? '<span style="color:var(--danger)">No hay una bolsa con ese ID en el catálogo.</span>' : '&nbsp;';
 }
 
 // "NEGRA(33x0.9)(CF)(B)" → { color:'NEGR', ancho:33, espesor:0.9, cf:'CF' }
@@ -201,16 +197,28 @@ function tkMaterialSirve(a, m) {
     (!s.color || tkNorm(a.DESCRIPCION).includes(s.color)) && (!s.cf || !cfArt || cfArt === s.cf);
 }
 
-function tkArticuloSel() { return tkArticulos.find((a) => String(a.ID) === document.getElementById('nt-articulo').value) || null; }
+// Acepta el ID escrito a mano (sin importar mayúsculas ni espacios)
+function tkArticuloSel() {
+  const id = tkNorm(document.getElementById('nt-articulo').value);
+  return id ? tkArticulos.find((a) => tkNorm(a.ID) === id) || null : null;
+}
 
 function tkElegirBolsa() {
   const a = tkArticuloSel();
+  tkBolsaActual = a;
   const sel = document.getElementById('nt-material');
   tkCalculo = null;
   tkAyudaMillares();
+  tkAyudaBolsa();
   if (!a) {
     sel.innerHTML = '<option value="">— Primero elige la bolsa —</option>'; sel.disabled = true;
-    tkBovinas = []; tkElegidas = new Set(); tkPintarMangas(); tkPintarCalculo(); return;
+    tkPintarCalculo(); return;
+  }
+  // Escribió el ID a mano: el cliente pasa a ser el de la bolsa
+  const selC = document.getElementById('nt-cliente');
+  if (selC.value !== tkClienteDe(a) && [...selC.options].some((o) => o.value === tkClienteDe(a))) {
+    selC.value = tkClienteDe(a);
+    tkPintarBolsas();
   }
   // Primero el rendimiento (trae los materiales con los que ya se hizo esta bolsa); luego se sugiere el material
   sel.innerHTML = '<option value="">Buscando materiales…</option>'; sel.disabled = true;
@@ -232,7 +240,7 @@ function tkElegirBolsa() {
       sel.disabled = false;
       const sugerido = yaUsados.find(conStock) || coinciden.find(conStock);
       if (sugerido) sel.value = String(sugerido.id);
-      tkCargarMangas();
+      tkPedirCalculo(true);
     });
 }
 
@@ -241,81 +249,6 @@ function tkAyudaMillares() {
   const mil = Number(document.getElementById('nt-millares').value) || 0;
   document.getElementById('nt-millares-ayuda').textContent = mil > 0
     ? `= ${Math.round(mil * 1000).toLocaleString('es-PE')} bolsas${a ? '' : ''}` : ' ';
-}
-
-function tkCargarMangas() {
-  const mat = document.getElementById('nt-material').value;
-  tkElegidas = new Set();
-  tkBovinas = [];
-  if (!mat) { tkPintarMangas(); tkPedirCalculo(); return; }
-  document.getElementById('nt-mangas').innerHTML = '<div class="op-vacio">Buscando mangas…</div>';
-  fetch(`${API_URL}?action=bovinas&id_material=${encodeURIComponent(mat)}&_=${Date.now()}`, { cache: 'no-store' })
-    .then((r) => r.json())
-    .then((d) => {
-      if (document.getElementById('nt-material').value !== mat) return;
-      tkBovinas = (Array.isArray(d) ? d : []).filter((b) => Number(b.pesoActual) > 0 && (b.estado === 'Disponible' || b.estado === 'Reservada'));
-      const dias = (b) => (typeof diasDesdeIngreso === 'function' ? diasDesdeIngreso(b.fecha) : null);
-      tkBovinas.sort((a, b) => (dias(b) ?? -1) - (dias(a) ?? -1)); // las más antiguas primero
-      tkPintarMangas();
-      tkPedirCalculo();
-    })
-    .catch(() => { document.getElementById('nt-mangas').innerHTML = '<div class="op-vacio">Error al buscar mangas.</div>'; });
-}
-
-// Se pueden elegir las disponibles y las que ya tiene reservadas el mismo sellador
-function tkMangaElegible(b) {
-  const op = document.getElementById('nt-operario').value;
-  return b.estado === 'Disponible' || (b.estado === 'Reservada' && op && String(b.reservadaPor).toUpperCase() === op);
-}
-
-function tkPintarMangas() {
-  const cont = document.getElementById('nt-mangas');
-  const mat = document.getElementById('nt-material').value;
-  document.getElementById('nt-auto-mangas').disabled = !tkBovinas.some(tkMangaElegible);
-  if (!mat) { cont.innerHTML = ''; tkResumenMangas(); return; }
-  if (!tkBovinas.length) { cont.innerHTML = '<div class="op-vacio">No hay mangas con peso de este material.</div>'; tkResumenMangas(); return; }
-  [...tkElegidas].forEach((id) => { const b = tkBovinas.find((x) => x.idBovina === id); if (!b || !tkMangaElegible(b)) tkElegidas.delete(id); });
-  const dias = (b) => (typeof diasDesdeIngreso === 'function' ? diasDesdeIngreso(b.fecha) : null);
-  cont.innerHTML = tkBovinas.map((b) => {
-    const ok = tkMangaElegible(b);
-    const d = dias(b);
-    const marcada = tkElegidas.has(b.idBovina);
-    return `<label class="op-item op-item-check${marcada ? ' marcada' : ''}${ok ? '' : ' tk-bloqueada'}">
-      <input type="checkbox" data-id="${tkEsc(b.idBovina)}" ${marcada ? 'checked' : ''} ${ok ? '' : 'disabled'} />
-      <div class="op-item-info">
-        <div class="op-item-titulo">${tkEsc(b.idBovina)} <span class="op-item-peso">${tkKg(b.pesoActual)} kg</span></div>
-        <div class="op-item-sub">${tkEsc(b.zona || 'sin zona')}${d === null ? '' : ' · ' + (d === 0 ? 'ingresó hoy' : d + ' días')} · ${tkEsc(b.proveedor || 'sin proveedor')}${b.estado === 'Reservada' ? ` · <b>reservada por ${tkEsc(b.reservadaPor)}</b>` : ''}</div>
-      </div>
-    </label>`;
-  }).join('');
-  tkResumenMangas();
-}
-
-function tkResumenMangas() {
-  const kg = tkBovinas.filter((b) => tkElegidas.has(b.idBovina)).reduce((s, b) => s + Number(b.pesoActual), 0);
-  const libres = tkBovinas.filter(tkMangaElegible);
-  document.getElementById('nt-mangas-resumen').innerHTML = document.getElementById('nt-material').value
-    ? `Elegidas: <b>${tkElegidas.size}</b> manga(s) · <b>${tkKg(kg)} kg</b> — hay ${libres.length} que puedes elegir (${tkKg(libres.reduce((s, b) => s + Number(b.pesoActual), 0))} kg)`
-    : 'Elige el material para ver sus mangas.';
-}
-
-// Marca las mangas más antiguas hasta cubrir lo pedido (con el rendimiento calculado)
-function tkElegirAutomatico() {
-  const mil = Number(document.getElementById('nt-millares').value) || 0;
-  if (!(mil > 0)) { alert('Primero pon cuántos millares.'); return; }
-  const r = tkCalculo && tkCalculo.ok ? tkCalculo.rendimiento : null;
-  if (!r || !r.kgPorMillar) { alert('No hay corridas anteriores para calcular cuánto rinde la manga. Elige las mangas a mano.'); return; }
-  const util = 1 - Math.min(r.mermaPct, 50) / 100;
-  const necesarios = (mil * r.kgPorMillar) / util;
-  tkElegidas = new Set();
-  let acum = 0;
-  for (const b of tkBovinas.filter(tkMangaElegible)) {
-    if (acum >= necesarios) break;
-    tkElegidas.add(b.idBovina);
-    acum += Number(b.pesoActual);
-  }
-  tkPintarMangas();
-  tkPedirCalculo(true);
 }
 
 function tkPedirCalculo(inmediato) {
@@ -333,7 +266,7 @@ function tkCalcular() {
   caja.className = 'tk-calculo tk-calculo-vacio';
   caja.innerHTML = '<span class="spinner"></span> Calculando con las últimas corridas…';
   const q = new URLSearchParams({ action: 'ticket_calculo', id_articulo: a.ID, id_material: mat, millares: mil,
-    mangas: [...tkElegidas].join(','), operario: document.getElementById('nt-operario').value, _: Date.now() });
+    operario: document.getElementById('nt-operario').value, _: Date.now() });
   fetch(`${API_URL}?${q}`, { cache: 'no-store' })
     .then((r) => r.json())
     .then((calc) => { if (seq === tkCalcSeq) { tkCalculo = calc; tkPintarCalculo(); } })
@@ -344,7 +277,7 @@ function tkPintarCalculo() {
   const caja = document.getElementById('nt-calculo');
   const c = tkCalculo;
   const mil = Number(document.getElementById('nt-millares').value) || 0;
-  if (!c) { caja.className = 'tk-calculo tk-calculo-vacio'; caja.textContent = 'El cálculo aparece cuando elijas bolsa, millares y mangas.'; return; }
+  if (!c) { caja.className = 'tk-calculo tk-calculo-vacio'; caja.textContent = 'El cálculo aparece cuando elijas bolsa, millares y material. Las mangas las elige el sellador al empezar.'; return; }
   if (!c.ok) { caja.className = 'tk-calculo tk-calculo-mal'; caja.textContent = c.error || 'No se pudo calcular.'; return; }
   const r = c.rendimiento;
   const base = r.kgPorMillar
@@ -353,18 +286,19 @@ function tkPintarCalculo() {
   const ultimas = r.ultimas && r.ultimas.length
     ? `<details class="tk-calc-det"><summary>Ver las corridas usadas</summary>${r.ultimas.map((u) =>
         `<div>${tkEsc(new Date(u.fecha).toLocaleDateString('es-PE'))} · ${tkEsc(u.idManga)} · ${tkEsc(u.operario)} · ${tkMil(u.millares)} millares con ${tkKg(u.kg)} kg${u.largo ? ' · largo ' + u.largo : ''}</div>`).join('')}</details>` : '';
-  if (!(mil > 0) || !tkElegidas.size) {
+  const stock = `<div class="tk-calc-fila">Stock de ${tkEsc(c.idMaterial)} para este ticket: <b>${tkKg(c.stockLibre.kg)} kg</b> en ${c.stockLibre.mangas} manga(s)` +
+    `${r.kgPorMillar ? ` · ≈ <b>${c.stockLibre.millares} millares</b>` : ''}` +
+    (c.stockLibre.kgComprometido > 0 ? ` <span class="field-help">(ya se descontaron ${tkKg(c.stockLibre.kgComprometido)} kg que necesitan ${c.stockLibre.ticketsComprometidos} ticket(s) abierto(s) de este material)</span>` : '') + '</div>';
+  if (!(mil > 0)) {
     caja.className = 'tk-calculo tk-calculo-vacio';
-    caja.innerHTML = base + `<div class="tk-calc-fila">${!(mil > 0) ? 'Pon los millares' : 'Elige las mangas'} para saber si alcanza.${r.kgPorMillar && mil > 0 ? ` Necesitas ≈ <b>${tkKg(c.kgNecesarios)} kg</b>.` : ''}</div>` +
-      `<div class="tk-calc-fila">Stock libre de ${tkEsc(c.idMaterial)}: ${c.stockLibre.mangas} manga(s) · ${tkKg(c.stockLibre.kg)} kg${r.kgPorMillar ? ` · ≈ ${c.stockLibre.millares} millares` : ''}</div>` + ultimas;
+    caja.innerHTML = base + '<div class="tk-calc-fila">Pon los millares para saber si alcanza.</div>' + stock + ultimas;
     return;
   }
   const clase = { alcanza: 'tk-calculo-ok', faltan_en_ticket: 'tk-calculo-aviso', no_alcanza: 'tk-calculo-mal', sin_historial: 'tk-calculo-aviso' }[c.veredicto] || 'tk-calculo-vacio';
   const icono = { alcanza: '✔', faltan_en_ticket: '⚠', no_alcanza: '✖', sin_historial: '⚠' }[c.veredicto] || '';
   caja.className = 'tk-calculo ' + clase;
   caja.innerHTML = `<div class="tk-calc-veredicto">${icono} ${tkEsc(c.mensaje)}</div>` + base +
-    (r.kgPorMillar ? `<div class="tk-calc-fila">Necesitas ≈ <b>${tkKg(c.kgNecesarios)} kg</b> · elegiste <b>${tkKg(c.kgElegidas)} kg</b> (≈ ${c.millaresElegidas} millares) · stock libre de ${tkEsc(c.idMaterial)}: ${tkKg(c.stockLibre.kg)} kg en ${c.stockLibre.mangas} manga(s)</div>` : '') +
-    (c.problemas.length ? `<div class="tk-calc-fila" style="color:var(--danger)"><b>Revisa:</b> ${c.problemas.map(tkEsc).join(' · ')}</div>` : '') + ultimas;
+    (r.kgPorMillar ? `<div class="tk-calc-fila">Necesitas ≈ <b>${tkKg(c.kgNecesarios)} kg</b> de manga.</div>` : '') + stock + ultimas;
 }
 
 function crearTicketNuevo(confirmado) {
@@ -373,7 +307,7 @@ function crearTicketNuevo(confirmado) {
     action: 'nuevo_ticket',
     id_articulo: a ? String(a.ID) : '',
     millares: Number(document.getElementById('nt-millares').value) || 0,
-    mangas: [...tkElegidas],
+    id_material: document.getElementById('nt-material').value,
     operario: document.getElementById('nt-operario').value,
     fecha_limite: document.getElementById('nt-fecha').value,
     orden: document.getElementById('nt-orden').value.trim(),
@@ -381,11 +315,10 @@ function crearTicketNuevo(confirmado) {
     usuario: document.getElementById('nt-usuario').value.trim(),
     confirmado: confirmado === true
   };
-  if (!datos.id_articulo) { alert('Elige el cliente y la bolsa a producir.'); return; }
+  if (!datos.id_articulo) { alert('Escribe o elige el ID de la bolsa a producir.'); return; }
   if (!(datos.millares > 0)) { alert('Pon cuántos millares hay que producir.'); return; }
-  if (!document.getElementById('nt-material').value) { alert('Elige el material de la manga.'); return; }
+  if (!datos.id_material) { alert('Elige el material de la manga.'); return; }
   if (!datos.operario) { alert('Elige el sellador.'); return; }
-  if (!datos.mangas.length) { alert('Elige al menos una manga.'); return; }
   if (datos.usuario) localStorage.setItem('tk_usuario', datos.usuario);
 
   const btn = document.getElementById('new-ticket-confirm');
@@ -398,7 +331,7 @@ function crearTicketNuevo(confirmado) {
         return;
       }
       if (!res.ok) { alert('No se pudo crear:\n' + (res.error || 'error desconocido')); return; }
-      alert(`Ticket ${res.numero} creado.\n\n${datos.mangas.length} manga(s) reservada(s) para ${datos.operario}. Lo verá en su pantalla de Producción.`);
+      alert(`Ticket ${res.numero} creado.\n\n${datos.operario} lo verá en su pantalla de Producción y elegirá las mangas de ${datos.id_material}.`);
       document.getElementById('new-ticket-panel').classList.remove('show');
       ['nt-millares', 'nt-fecha', 'nt-orden', 'nt-obs'].forEach((id) => { document.getElementById(id).value = ''; });
       document.getElementById('nt-articulo').value = '';
@@ -414,23 +347,11 @@ function abrirDetalle(numero, refrescando) {
   const t = ticketsData.find((x) => x.numero === numero);
   if (!t) return;
   tkDetalle = t;
-  if (!refrescando) { tkDetalleSel = new Set(); tkDetalleBovinas = []; }
   document.getElementById('new-ticket-panel').classList.remove('show');
   document.getElementById('tk-detalle-panel').classList.add('show');
   document.getElementById('tk-detalle-titulo').textContent = `Ticket ${t.numero} — ${t.estado}`;
   renderTicketsFiltered();
   pintarDetalle();
-  if (tkAbierto(t) && !refrescando) {
-    fetch(`${API_URL}?action=bovinas&id_material=${encodeURIComponent(t.idMaterial)}&_=${Date.now()}`, { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d) => {
-        if (!tkDetalle || tkDetalle.numero !== numero) return;
-        const enTicket = new Set(t.mangas.map((m) => m.id));
-        tkDetalleBovinas = (Array.isArray(d) ? d : []).filter((b) => Number(b.pesoActual) > 0 && !enTicket.has(b.idBovina) &&
-          (b.estado === 'Disponible' || (b.estado === 'Reservada' && String(b.reservadaPor).toUpperCase() === String(t.operario).toUpperCase())));
-        pintarDetalle();
-      }).catch(() => {});
-  }
 }
 
 function pintarDetalle() {
@@ -438,8 +359,6 @@ function pintarDetalle() {
   const body = document.getElementById('tk-detalle-body');
   if (!t || !body) return;
   const abierto = tkAbierto(t);
-  const kgQuedan = t.mangas.reduce((s, m) => s + (Number(m.kg) || 0), 0);
-  const estimado = t.kgPorMillar > 0 ? kgQuedan / t.kgPorMillar : null;
   body.innerHTML = `
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
       <div><div class="field-label">Bolsa</div><b>${tkEsc(t.idArticulo)}</b> ${tkEsc(t.descripcion)}<div class="field-help">${tkEsc(t.cliente)}</div></div>
@@ -449,22 +368,13 @@ function pintarDetalle() {
     ${t.observacion ? `<div class="field-help" style="margin-top:6px;">📝 ${tkEsc(t.observacion)}</div>` : ''}
     ${t.notaCierre ? `<div class="field-help" style="margin-top:4px;">🔒 ${tkEsc(t.notaCierre)}</div>` : ''}
     <div class="groupbox" style="margin-top:10px;">
-      <span class="groupbox-label">Mangas del ticket (${tkEsc(t.idMaterial)})</span>
-      <div class="op-lista">${t.mangas.map((m) => `<div class="op-item"><div class="op-item-info">
+      <span class="groupbox-label">Mangas que usó el sellador (material ${tkEsc(t.idMaterial)})</span>
+      <div class="op-lista">${t.mangas.length ? t.mangas.map((m) => `<div class="op-item"><div class="op-item-info">
         <div class="op-item-titulo">${tkEsc(m.id)} <span class="op-item-peso">${tkKg(m.kg)} kg</span></div>
-        <div class="op-item-sub">${tkEsc(m.kg > 0 ? m.estado + (m.reservadaPor ? ' · ' + m.reservadaPor : '') : 'Usada / sin peso')}</div></div></div>`).join('')}</div>
-      ${abierto && estimado !== null ? `<div class="field-help" style="margin-top:6px;">Con lo que queda en sus mangas (${tkKg(kgQuedan)} kg) salen ≈ <b>${tkMil(estimado)}</b> millares; faltan ${tkMil(t.faltan)}.${estimado + 1e-9 < t.faltan ? ' <b style="color:var(--danger)">⚠ No alcanza: agrega mangas.</b>' : ''}</div>` : ''}
+        <div class="op-item-sub">${tkEsc(m.kg > 0 ? m.estado + (m.reservadaPor ? ' · ' + m.reservadaPor : '') : 'Usada / sin peso')}</div></div></div>`).join('')
+        : '<div class="op-vacio">Todavía no empieza ninguna manga.</div>'}</div>
+      ${abierto && t.kgPorMillar > 0 && t.faltan > 0 ? `<div class="field-help" style="margin-top:6px;">Para lo que falta (${tkMil(t.faltan)} millares) se necesitan ≈ <b>${tkKg(t.faltan * t.kgPorMillar)} kg</b> de manga.</div>` : ''}
     </div>
-    ${abierto ? `
-    <div class="groupbox" style="margin-top:10px;">
-      <span class="groupbox-label">Agregar mangas de ${tkEsc(t.idMaterial)}</span>
-      <div class="op-lista tk-mangas">${tkDetalleBovinas.length ? tkDetalleBovinas.map((b) => `
-        <label class="op-item op-item-check${tkDetalleSel.has(b.idBovina) ? ' marcada' : ''}"><input type="checkbox" data-add="${tkEsc(b.idBovina)}" ${tkDetalleSel.has(b.idBovina) ? 'checked' : ''} />
-          <div class="op-item-info"><div class="op-item-titulo">${tkEsc(b.idBovina)} <span class="op-item-peso">${tkKg(b.pesoActual)} kg</span></div>
-          <div class="op-item-sub">${tkEsc(b.zona || 'sin zona')} · ${tkEsc(b.estado)}</div></div></label>`).join('')
-        : '<div class="op-vacio">No hay más mangas libres de este material.</div>'}</div>
-      <button class="btn-classic btn-primary" id="tk-det-agregar" data-acc="agregar" style="margin-top:8px;" ${tkDetalleSel.size ? '' : 'disabled'}>${tkDetalleSel.size ? `Agregar ${tkDetalleSel.size} manga(s) al ticket` : 'Agregar mangas'}</button>
-    </div>` : ''}
     <div class="flex gap-2 mt-3" style="flex-wrap:wrap;">
       ${abierto ? `
         <select class="input-classic" id="tk-det-operario" style="width:160px;">${TK_SELLADORES.map((s) => `<option value="${s}"${s === String(t.operario).toUpperCase() ? ' selected' : ''}>${s}</option>`).join('')}</select>
@@ -483,10 +393,7 @@ function manejarDetalleClick(e) {
   const acc = b.dataset.acc;
   const usuario = document.getElementById('nt-usuario').value.trim() || localStorage.getItem('tk_usuario') || '';
   let datos = { action: 'actualizar_ticket', numero: t.numero, accion: acc, usuario };
-  if (acc === 'agregar') {
-    if (!tkDetalleSel.size) return;
-    datos.accion = 'agregar_mangas'; datos.mangas = [...tkDetalleSel];
-  } else if (acc === 'cambiar_sellador') {
+  if (acc === 'cambiar_sellador') {
     datos.operario = document.getElementById('tk-det-operario').value;
     if (datos.operario === String(t.operario).toUpperCase()) return;
     if (!confirm(`¿Pasar el ticket ${t.numero} y sus mangas a ${datos.operario}?`)) return;
@@ -510,7 +417,6 @@ function manejarDetalleClick(e) {
     .then((res) => {
       if (!res.ok) { alert('No se pudo:\n' + (res.error || 'error desconocido')); return; }
       if (acc === 'eliminar') { document.getElementById('tk-detalle-panel').classList.remove('show'); tkDetalle = null; }
-      tkDetalleSel = new Set();
       return fetchTickets().then(() => { if (tkDetalle) abrirDetalle(tkDetalle.numero); });
     })
     .catch((err) => alert('Error de conexión: ' + err.message))

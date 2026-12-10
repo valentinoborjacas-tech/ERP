@@ -1,5 +1,5 @@
 <div class="module-title">Tickets de Fabricación</div>
-<div class="module-subtitle">Corrida por pedido: qué bolsa, cuántos millares, con qué mangas y qué sellador. El sistema calcula si las mangas alcanzan.</div>
+<div class="module-subtitle">Corrida por pedido: qué bolsa, cuántos millares, de qué material y qué sellador. El sistema calcula si hay mangas suficientes; el sellador elige cuáles usar.</div>
 
 <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
   <div class="metric-card"><div class="metric-label">Abiertos</div><div class="metric-value" id="tk-metric-abiertos">—</div></div>
@@ -33,12 +33,15 @@
   </div>
   <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
     <div>
-      <label class="field-label">1. Cliente <span class="required-mark">*</span></label>
+      <label class="field-label">1. Cliente</label>
       <select class="input-classic" id="nt-cliente"><option value="">Cargando…</option></select>
+      <div class="field-help">Opcional si ya sabes el ID de la bolsa</div>
     </div>
     <div class="md:col-span-2">
       <label class="field-label">2. Bolsa a producir (ID) <span class="required-mark">*</span></label>
-      <select class="input-classic" id="nt-articulo" disabled><option value="">— Primero elige el cliente —</option></select>
+      <input class="input-classic" id="nt-articulo" list="nt-articulos-lista" autocomplete="off" placeholder="Escribe el ID (ej. BOL-SPA-0706) o busca por descripción" />
+      <datalist id="nt-articulos-lista"></datalist>
+      <div class="field-help" id="nt-articulo-ayuda">&nbsp;</div>
     </div>
     <div>
       <label class="field-label">3. Millares a producir <span class="required-mark">*</span></label>
@@ -55,16 +58,7 @@
     </div>
   </div>
 
-  <div class="groupbox" style="margin-top:12px;">
-    <span class="groupbox-label">6. Mangas a trabajar</span>
-    <div class="flex justify-between items-center gap-2" style="margin-bottom:8px; flex-wrap:wrap;">
-      <span class="field-help" id="nt-mangas-resumen">Elige el material para ver sus mangas.</span>
-      <button class="btn-classic" id="nt-auto-mangas" type="button" disabled>⚡ Elegir las necesarias (las más antiguas)</button>
-    </div>
-    <div id="nt-mangas" class="op-lista tk-mangas"></div>
-  </div>
-
-  <div id="nt-calculo" class="tk-calculo tk-calculo-vacio">El cálculo aparece cuando elijas bolsa, millares y mangas.</div>
+  <div id="nt-calculo" class="tk-calculo tk-calculo-vacio" style="margin-top:12px;">El cálculo aparece cuando elijas bolsa, millares y material. Las mangas las elige el sellador al empezar.</div>
 
   <div class="grid grid-cols-1 md:grid-cols-3 gap-3" style="margin-top:10px;">
     <div><label class="field-label">Fecha límite</label><input type="date" class="input-classic" id="nt-fecha" /></div>
@@ -99,5 +93,5 @@
 
 <div class="help-banner" style="margin-top:14px;">
   <span>💡</span>
-  <span>Al crear el ticket, las mangas quedan reservadas a nombre del sellador. Él lo ve en <b>Producción</b>, lo empieza y al terminar cada corrida las bolsas entran al stock y suman al avance. El ticket se completa solo al llegar a lo pedido (o si ya está dentro de la tolerancia de las órdenes y no le quedan mangas); las mangas que sobran vuelven al almacén. Haz clic en un ticket para ver su detalle, agregar mangas, cambiar de sellador, cerrarlo o cancelarlo.</span>
+  <span>El sellador ve el ticket en <b>Producción</b>, lleva a su espacio las mangas del material que él elija y lo empieza. Al terminar cada corrida las bolsas entran al stock y suman al avance. El ticket se completa solo al llegar a lo pedido (o si ya está dentro de la tolerancia de las órdenes y el sellador no tiene más mangas de ese material). Haz clic en un ticket para ver su detalle, cambiar de sellador, cerrarlo o cancelarlo.</span>
 </div>

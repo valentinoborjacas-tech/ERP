@@ -9,6 +9,7 @@ const moduleNames = {
   historial: 'Historial',
   tickets: 'Tickets de fabricación',
   ordenes: 'Órdenes de despacho',
+  devoluciones: 'Devoluciones de clientes',
   materiaprima: 'Materia prima',
   operario: 'Producción',
   planta: 'En planta',
@@ -17,13 +18,13 @@ const moduleNames = {
 const moduleIcons = {
   stock: 'ti-chart-bar', articulos: 'ti-list-details', ubicaciones: 'ti-map-pin', historial: 'ti-history',
   tickets: 'ti-ticket', ordenes: 'ti-truck-delivery', materiaprima: 'ti-cylinder', operario: 'ti-tool',
-  planta: 'ti-building-factory-2', miavance: 'ti-trending-up'
+  planta: 'ti-building-factory-2', miavance: 'ti-trending-up', devoluciones: 'ti-arrow-back-up'
 };
 // Nombre corto para la barra inferior del celular
 const moduleShort = { materiaprima: 'M. prima', planta: 'Planta', operario: 'Producción', miavance: 'Mi avance', ordenes: 'Órdenes', tickets: 'Tickets' };
 
 // Módulos que ya tienen su archivo modules/<nombre>.html + .js construidos.
-const builtModules = ['stock', 'articulos', 'tickets', 'ordenes', 'ubicaciones', 'materiaprima', 'miavance', 'operario', 'planta'];
+const builtModules = ['stock', 'articulos', 'tickets', 'ordenes', 'devoluciones', 'ubicaciones', 'materiaprima', 'miavance', 'operario', 'planta'];
 
 let moduloActual = null;
 
@@ -73,6 +74,8 @@ function loadModule(mod) {
       // Cada módulo expone una función global initXxxModule() que arranca su lógica
       const initFn = window['init' + capitalize(mod) + 'Module'];
       if (typeof initFn === 'function') initFn();
+      // El aviso de devoluciones va arriba de cada pantalla (el módulo acaba de reemplazar el contenido)
+      if (typeof pintarAvisoDevoluciones === 'function') pintarAvisoDevoluciones();
     })
     .catch((err) => {
       container.innerHTML = `<div class="module-title">Error al cargar el módulo</div><div class="module-subtitle">${escApp(err.message)}</div>`;
@@ -106,7 +109,7 @@ const profiles = {
   almacenero: {
     label: 'Almacenero',
     icon: 'ti-package',
-    modules: ['stock', 'articulos', 'ubicaciones', 'historial', 'tickets', 'ordenes', 'materiaprima', 'planta', 'importar'],
+    modules: ['stock', 'articulos', 'ubicaciones', 'historial', 'tickets', 'ordenes', 'devoluciones', 'materiaprima', 'planta', 'importar'],
     rapidos: ['stock', 'ordenes', 'materiaprima', 'planta'] // barra inferior del celular
   },
   operario: {
@@ -275,7 +278,37 @@ function pintarContadorOrdenes(ords) {
   });
 }
 
+// ====== Aviso de devoluciones por decidir ======
+// Cobranzas registra lo que el cliente devolvió; aquí se avisa en todas las pantallas del almacén
+// hasta que se decida si la mercadería vuelve al stock o se descarta.
+let devPendientes = 0;
+function pintarAvisoDevoluciones(lista) {
+  if (Array.isArray(lista)) devPendientes = lista.filter((d) => d.estado === 'POR DECIDIR').length;
+  const c = document.getElementById('cnt-devoluciones');
+  if (c) { c.textContent = devPendientes || ''; c.title = devPendientes ? `${devPendientes} por decidir` : ''; }
+  const main = document.getElementById('main-content');
+  let aviso = document.getElementById('dev-aviso');
+  const mostrar = perfilActual === 'almacenero' && devPendientes > 0 && moduloActual !== 'devoluciones';
+  if (!mostrar) { if (aviso) aviso.remove(); return; }
+  if (!aviso) {
+    aviso = document.createElement('div');
+    aviso.id = 'dev-aviso';
+    aviso.className = 'dev-aviso';
+    aviso.addEventListener('click', () => irAModulo('devoluciones'));
+  }
+  aviso.innerHTML = `<i class="ti ti-arrow-back-up"></i><span><b>${devPendientes} devolución(es) de clientes por decidir.</b> ¿Vuelven al stock o se descartan?</span><b class="dev-aviso-ver">Ver ›</b>`;
+  if (main && main.firstChild !== aviso) main.insertBefore(aviso, main.firstChild);
+}
+function cargarAvisoDevoluciones() {
+  if (perfilActual !== 'almacenero') { pintarAvisoDevoluciones([]); return; }
+  fetch(`${API_URL}?action=devoluciones&_=${Date.now()}`, { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((d) => { if (Array.isArray(d)) pintarAvisoDevoluciones(d); })
+    .catch(() => {});
+}
+
 function actualizarContadores() {
+  cargarAvisoDevoluciones();
   if (perfilActual !== 'almacenero') return;
   // Mientras llega la respuesta, el último número conocido (guardado por el módulo Órdenes)
   const cntVacio = !document.getElementById('cnt-ordenes').textContent;

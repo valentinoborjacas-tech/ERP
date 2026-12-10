@@ -1,0 +1,28 @@
+<div class="module-title">Devoluciones de clientes</div>
+<div class="module-subtitle">Lo que los clientes devolvieron en una entrega (se registra en cobranzas, en la guía). Decide qué pasa con la mercadería: vuelve al stock o se descarta.</div>
+
+<div class="grid grid-cols-2 md:grid-cols-3 gap-3 mb-4">
+  <div class="metric-card"><div class="metric-label">Por decidir</div><div class="metric-value" style="color:var(--danger);" id="dv-metric-pend">—</div></div>
+  <div class="metric-card"><div class="metric-label">Volvieron al stock (30 días)</div><div class="metric-value" style="color:var(--ok);" id="dv-metric-stock">—</div></div>
+  <div class="metric-card"><div class="metric-label">Descartadas (30 días)</div><div class="metric-value" id="dv-metric-desc">—</div></div>
+</div>
+
+<div class="search-bar">
+  <div class="search-input-wrap">
+    <span>🔍</span>
+    <input type="text" id="dv-buscar" placeholder="Buscar por cliente, producto, guía u orden..." />
+  </div>
+  <select class="input-classic" id="dv-filtro" style="width:170px;">
+    <option value="POR DECIDIR">Por decidir</option>
+    <option value="">Todas</option>
+    <option value="VUELVE AL STOCK">Volvieron al stock</option>
+    <option value="DESCARTADA">Descartadas</option>
+  </select>
+</div>
+
+<div id="dv-lista" class="dv-lista"><div class="op-vacio">Cargando…</div></div>
+
+<div class="help-banner" style="margin-top:14px;">
+  <span>💡</span>
+  <span><b>Vuelve al stock</b>: la mercadería está bien y se puede volver a vender; entra como "Devolución de cliente" en <b>Palets en piso</b> hasta que la ubiques. <b>Descartar</b>: está dañada o no sirve; no entra al stock (escribe el motivo). Si cobranzas marcó <b>"se repone"</b>, aparte llega una orden de despacho de reposición para el cliente.</span>
+</div>
