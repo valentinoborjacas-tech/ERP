@@ -749,6 +749,27 @@ table.data-grid td{ border:1px solid var(--grid-line); padding:4px 6px; }
 .ord-chip{ background:#f1f3f6; border-radius:999px; padding:3px 10px; color:#4a5563; font-weight:600; }
 .ord-chip.ambar{ background:#fff3d6; color:#9a6b00; }
 .ord-chip.rojo{ background:#fde4e1; color:#b42318; }
+.ord-chip.sedes{ background:#e8f0fb; color:#0a3d7a; }
+
+/* Reparto por sedes: elegir qué sede se atiende */
+.dsp-sedes:empty{ display:none; }
+.dsp-sedes{ margin-top:10px; padding-top:10px; border-top:1px dashed #d5d9e0; }
+.dsp-sedes-tit{ font-size:13.5px; font-weight:700; color:#0a3d7a; margin-bottom:8px; }
+.dsp-sedes-tit small{ font-weight:500; color:#6b7280; }
+.dsp-sedes-chips{ display:flex; flex-wrap:wrap; gap:8px; }
+.dsp-sede{ display:flex; flex-direction:column; align-items:flex-start; gap:1px; min-width:110px; padding:8px 12px; border:2px solid #d5d9e0; border-radius:12px; background:#fff; cursor:pointer; font:inherit; text-align:left; }
+.dsp-sede b{ font-size:14px; color:#1f2937; }
+.dsp-sede small{ font-size:12px; color:#6b7280; }
+.dsp-sede.lista{ background:#f3faf3; border-color:#cfe6cf; }
+.dsp-sede.lista b{ color:#2e6b34; }
+.dsp-sede.activa{ border-color:#0a3d7a; background:#e8f0fb; box-shadow:0 0 0 3px rgba(10,61,122,.12); }
+.dsp-sede.todas{ border-style:dashed; }
+.dsp-sede.todas.activa{ border-style:solid; }
+.dsp-sede-info{ font-size:13px; color:#0a3d7a; background:#eef4fb; border-radius:8px; padding:5px 10px; margin:4px 0; }
+.dsp-sede-info:empty{ display:none; }
+.dsp-card.fuera-sede{ display:none; }
+.sal-sedes{ font-size:12.5px; color:#0a3d7a; margin-top:4px; }
+.sal-sedes:empty{ display:none; }
 
 .ord-info{
   display:flex; flex-direction:column; gap:8px; cursor:pointer; border-radius:8px;
@@ -962,6 +983,16 @@ html.modal-abierto, body.modal-abierto{ overflow:hidden; }
 .dsp-sell-aviso{ display:none; font-size:13px; font-weight:600; color:#9a6b00; background:#fff3d6; border-radius:8px; padding:6px 10px; }
 .dsp-card.en-selladora{ border-left-color:#e0a100; }
 .dsp-card.en-selladora .dsp-sell-aviso{ display:block; }
+/* Stock del sistema al preparar y despachar */
+.dsp-stock{ font-size:12.5px; border-radius:8px; padding:5px 10px; margin:4px 0; }
+.dsp-stock:empty{ display:none; }
+.dsp-stock.ok{ background:#eef7ee; color:#2e6b34; }
+.dsp-stock.ok span{ color:#5b7a5e; }
+.dsp-stock.falta{ background:#fdecea; color:#b71c1c; font-weight:600; }
+.sal-stock{ font-size:12.5px; color:#6b7280; margin-top:4px; }
+.sal-stock.ok{ color:#2e6b34; }
+.sal-stock.falta{ color:#b71c1c; font-weight:600; background:#fdecea; border-radius:8px; padding:5px 8px; }
+.sal-total-falta{ color:#b71c1c; font-weight:600; }
 
 /* Paso "¿Qué sube al camión?" */
 #salida-panel.ord-modal.show{ z-index:1002; width:min(620px, 94vw); }
@@ -1038,6 +1069,25 @@ html.modal-abierto, body.modal-abierto{ overflow:hidden; }
 .dv-sub{ font-size:13px; color:#5b6472; margin-top:3px; }
 .dv-btns{ display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
 .dv-btns .btn-classic{ flex:1 1 160px; min-height:46px; font-size:15px; font-weight:700; }
+
+/* ===== Reserva de bovinas ===== */
+.rv-metricas{ display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:14px; }
+@media (max-width: 700px){ .rv-metricas{ grid-template-columns:repeat(2, 1fr); } }
+.rv-dias{ width:70px !important; display:inline-block; padding:2px 6px; min-height:28px; }
+.rv-sugerido{ color:#8a2b0a; }
+.rv-encurso{ margin-top:6px; padding:6px 10px; background:#eef6ee; border:1px solid #cfe5cf; border-radius:8px; font-size:13px; color:#235a23; }
+.rv-clientes{ margin-top:10px; border-top:1px dashed #d6dbe2; padding-top:8px; display:flex; flex-direction:column; gap:8px; }
+.rv-cli{ font-size:14px; color:#1d2733; }
+.rv-bolsa{ font-size:13px; color:#3b4452; padding:3px 0 3px 12px; border-left:2px solid #e1e5ea; margin-top:3px; }
+.rv-pend{ font-size:12px; color:#8a5a00; }
+.rv-editar{ margin-top:8px; font-size:13px; }
+.rv-editar summary{ cursor:pointer; color:#0a3d7a; }
+.rv-form{ display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; margin:10px 0; }
+.rv-form label{ display:flex; flex-direction:column; gap:4px; font-size:13px; color:#3b4452; font-weight:600; }
+.rv-form .rv-ancho{ grid-column:1 / -1; }
+.rv-modal{ position:fixed; inset:0; background:rgba(15,25,40,.45); z-index:300; display:flex; align-items:center; justify-content:center; padding:16px; }
+.rv-modal-caja{ background:#fff; border-radius:14px; padding:18px; width:min(560px, 100%); max-height:90vh; overflow:auto; box-shadow:0 10px 30px rgba(0,0,0,.25); }
+.rv-modal-titulo{ font-size:18px; font-weight:700; margin-bottom:4px; }
 
 /* ===== Historial de guías ingresadas ===== */
 .hi-filtros{ flex-wrap:wrap; gap:8px; }

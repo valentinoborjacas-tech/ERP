@@ -11,6 +11,7 @@ const moduleNames = {
   ordenes: 'Órdenes de despacho',
   devoluciones: 'Devoluciones de clientes',
   materiaprima: 'Materia prima',
+  reserva: 'Reserva de bovinas',
   operario: 'Producción',
   planta: 'En planta',
   miavance: 'Mi avance'
@@ -18,13 +19,13 @@ const moduleNames = {
 const moduleIcons = {
   stock: 'ti-chart-bar', articulos: 'ti-list-details', ubicaciones: 'ti-map-pin', historial: 'ti-history',
   tickets: 'ti-ticket', ordenes: 'ti-truck-delivery', materiaprima: 'ti-cylinder', operario: 'ti-tool',
-  planta: 'ti-building-factory-2', miavance: 'ti-trending-up', devoluciones: 'ti-arrow-back-up'
+  planta: 'ti-building-factory-2', miavance: 'ti-trending-up', devoluciones: 'ti-arrow-back-up', reserva: 'ti-shopping-cart'
 };
 // Nombre corto para la barra inferior del celular
 const moduleShort = { materiaprima: 'M. prima', planta: 'Planta', operario: 'Producción', miavance: 'Mi avance', ordenes: 'Órdenes', tickets: 'Tickets' };
 
 // Módulos que ya tienen su archivo modules/<nombre>.html + .js construidos.
-const builtModules = ['stock', 'articulos', 'historial', 'tickets', 'ordenes', 'devoluciones', 'ubicaciones', 'materiaprima', 'miavance', 'operario', 'planta'];
+const builtModules = ['stock', 'articulos', 'historial', 'tickets', 'ordenes', 'devoluciones', 'ubicaciones', 'materiaprima', 'reserva', 'miavance', 'operario', 'planta'];
 
 let moduloActual = null;
 
@@ -109,7 +110,7 @@ const profiles = {
   almacenero: {
     label: 'Almacenero',
     icon: 'ti-package',
-    modules: ['stock', 'articulos', 'ubicaciones', 'historial', 'tickets', 'ordenes', 'devoluciones', 'materiaprima', 'planta', 'importar'],
+    modules: ['stock', 'articulos', 'ubicaciones', 'historial', 'tickets', 'ordenes', 'devoluciones', 'materiaprima', 'reserva', 'planta', 'importar'],
     rapidos: ['stock', 'ordenes', 'materiaprima', 'planta'] // barra inferior del celular
   },
   operario: {
@@ -286,6 +287,12 @@ function pintarAvisoDevoluciones(lista) {
   if (Array.isArray(lista)) devPendientes = lista.filter((d) => d.estado === 'POR DECIDIR').length;
   const c = document.getElementById('cnt-devoluciones');
   if (c) { c.textContent = devPendientes || ''; c.title = devPendientes ? `${devPendientes} por decidir` : ''; }
+  // Solicitudes de bovinas esperando aprobación (se cuentan junto con este aviso)
+  const cr = document.getElementById('cnt-reserva');
+  if (cr && typeof reservaSolicitudes !== 'undefined' && Array.isArray(reservaSolicitudes) && reservaSolicitudes.length) {
+    const n = reservaSolicitudes.filter((s) => s.estado === 'Pendiente').length;
+    cr.textContent = n || ''; cr.title = n ? `${n} solicitud(es) por aprobar` : '';
+  }
   const main = document.getElementById('main-content');
   let aviso = document.getElementById('dev-aviso');
   const mostrar = perfilActual === 'almacenero' && devPendientes > 0 && moduloActual !== 'devoluciones';

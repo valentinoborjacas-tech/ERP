@@ -56,6 +56,8 @@ function doGet(e) {
   if (action === 'despachos') return jsonResponse(getDespachos(e.parameter.numero));
   if (action === 'materiales') return jsonResponse(sheetToObjects(getSheet(SHEET_MATERIALES)));
   if (action === 'materia_prima_stock') return jsonResponse(getMateriaPrimaStock());
+  if (action === 'reserva_mp') return jsonResponse(getReservaMp());
+  if (action === 'solicitudes_mp') return jsonResponse(getSolicitudesMp());
   if (action === 'bovinas') return jsonResponse(getBovinas(e.parameter.id_material));
   if (action === 'produccion') return jsonResponse(getProduccion(e.parameter.id_manga));
   if (action === 'mis_mangas') return jsonResponse(getMisMangas(e.parameter.operario));
@@ -78,6 +80,7 @@ function doPost(e) {
     if (data.action === 'actualizar_ticket') return jsonResponse(actualizarTicket(data));
     if (data.action === 'crear_orden') return jsonResponse(crearOrden(data));
     if (data.action === 'oficializar_orden') return jsonResponse(oficializarOrden(data));
+    if (data.action === 'guardar_reparto') return jsonResponse(guardarReparto(data));
     if (data.action === 'despachar_orden') return jsonResponse(despacharOrden(data));
     if (data.action === 'guardar_avance') return jsonResponse(guardarAvanceOrden(data));
     if (data.action === 'cerrar_saldo') return jsonResponse(cerrarSaldoOrden(data));
@@ -94,6 +97,10 @@ function doPost(e) {
     if (data.action === 'editar_bovina') return jsonResponse(editarBovina(data));
     if (data.action === 'eliminar_bovina') return jsonResponse(eliminarBovina(data));
     if (data.action === 'asignar_zona') return jsonResponse(asignarZona(data));
+    if (data.action === 'guardar_dias_proveedor') return jsonResponse(guardarDiasProveedor(data));
+    if (data.action === 'guardar_bobinas_articulos') return jsonResponse(guardarBobinasArticulos(data));
+    if (data.action === 'solicitar_mp') return jsonResponse(solicitarMp(data));
+    if (data.action === 'decidir_solicitud_mp') return jsonResponse(decidirSolicitudMp(data));
     return jsonResponse({ error: 'Acción POST no reconocida: ' + data.action });
   } catch (err) {
     return jsonResponse({ error: err.message });
@@ -503,13 +510,32 @@ function minimoConTolerancia(solicitada, tol) { return Math.ceil(solicitada * (1
 // Producto dado por terminado aunque no salió todo (cierre por tolerancia o "Cerrar saldo")
 function esLineaCerrada(valor) { return String(valor || '').toUpperCase() === 'SI'; }
 
+// Fila de la orden que corresponde a una línea enviada por el almacén. Se busca por código de artículo;
+// si la línea no tiene código (producto escrito a mano en cobranzas) o el código se repite en la orden,
+// se distingue por la descripción. Así varias líneas sin código ya no se confunden entre sí.
+function filaDeLineaOrden(filasOrden, values, colId, colDesc, l) {
+  const idArt = String(l.idArticulo || '').trim();
+  const desc = String(l.descripcion || '').trim().toUpperCase();
+  const mismaDesc = function (i) { return colDesc >= 0 && String(values[i][colDesc] || '').trim().toUpperCase() === desc; };
+  const candidatas = filasOrden.filter(function (i) { return String(values[i][colId] || '').trim() === idArt; });
+  if (!idArt) return desc ? candidatas.find(mismaDesc) : undefined;
+  if (candidatas.length > 1 && desc) { const exacta = candidatas.find(mismaDesc); if (exacta !== undefined) return exacta; }
+  return candidatas[0];
+}
+
 function getOrdenesData() {
   const ordenes = sheetToObjects(getSheet(SHEET_ORDENES));
+  const conReparto = ordenes.some(function (o) { return o.REPARTO_JSON; });
+  const despSede = conReparto ? despachadoPorSede() : {};
   return ordenes
     .filter(function (o) { return o.NUMERO !== '' && o.NUMERO !== null; })
     .map(function (o) {
       const fecha = o.FECHA instanceof Date ? o.FECHA.toISOString() : o.FECHA;
+      const reparto = leerReparto(o.REPARTO_JSON);
       return {
+        // Reparto por sedes y lo que ya salió a cada sede (por producto)
+        reparto: reparto,
+        despachadoSede: reparto ? (despSede[String(o.NUMERO)] || {}) : null,
         numero: String(o.NUMERO),
         fecha: fecha,
         solicitante: o.SOLICITANTE || '',
@@ -633,6 +659,9 @@ function crearOrden(data) {
     data.lineas.forEach(function (l) {
       detalleSheet.appendRow([numero, l.idArticulo, l.descripcion || '', l.cantidad, 0, '', 'Pendiente']);
     });
+    // Reparto por sedes (si la orden ya lo trae de cobranzas)
+    const reparto = limpiarReparto(data.reparto);
+    if (reparto) ordenSheet.getRange(ordenSheet.getLastRow(), asegurarColumna(ordenSheet, 'REPARTO_JSON')).setValue(JSON.stringify(reparto));
 
     return { ok: true, numero: numero, preorden: data.preorden === true };
   } finally {
@@ -666,9 +695,66 @@ function getDespachos(numero) {
         descripcion: d.DESCRIPCION || '',
         cantidad: Number(d.CANTIDAD) || 0,
         idUbicacion: d.ID_UBICACION || '',
-        usuario: d.USUARIO || ''
+        usuario: d.USUARIO || '',
+        sede: d.SEDE || ''
       };
     });
+}
+
+// ====== REPARTO POR SEDES ======
+// Orden de un cliente (ej. SSAYS) para un cliente suyo (ej. UPN) con varias sedes: la orden es una sola,
+// pero el almacén atiende sede por sede (o varias juntas). Lo arma cobranzas:
+// { subcliente, sedes:[…], cant:{ ID_ARTICULO:[cantidad por sede] } }
+function limpiarReparto(r) {
+  if (!r || typeof r !== 'object' || !Array.isArray(r.sedes) || !r.sedes.length) return null;
+  const sedes = r.sedes.slice(0, 40).map(function (s) { return String(s || '').trim().slice(0, 60); }).filter(Boolean);
+  if (!sedes.length) return null;
+  const cant = {};
+  Object.keys(r.cant || {}).slice(0, 500).forEach(function (k) {
+    const v = Array.isArray(r.cant[k]) ? r.cant[k] : [];
+    cant[String(k).trim().toUpperCase()] = sedes.map(function (s, j) { const n = Number(v[j]); return isFinite(n) && n > 0 ? n : 0; });
+  });
+  return { subcliente: String(r.subcliente || '').trim().slice(0, 80), sedes: sedes, cant: cant };
+}
+function leerReparto(json) {
+  if (!json) return null;
+  try { return limpiarReparto(JSON.parse(json)); } catch (e) { return null; }
+}
+
+// Cobranzas guardó (o cambió) el reparto de una orden que ya está en el almacén
+function guardarReparto(data) {
+  const numero = String(data.numero || '');
+  if (!numero) return { ok: false, error: 'Falta el número de orden' };
+  const reparto = limpiarReparto(data.reparto);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet(SHEET_ORDENES);
+    const col = asegurarColumna(sh, 'REPARTO_JSON');
+    const values = sh.getDataRange().getValues();
+    const cNum = values[0].map(String).indexOf('NUMERO');
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][cNum]) !== numero) continue;
+      sh.getRange(i + 1, col).setValue(reparto ? JSON.stringify(reparto) : '');
+      return { ok: true, numero: numero, sedes: reparto ? reparto.sedes.length : 0 };
+    }
+    return { ok: false, error: 'No se encontró la orden ' + numero + ' en el almacén.' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Despachado por sede de cada orden: { 'ORD-0010': { 'Lima Norte': { 'B1': 100 } } }
+function despachadoPorSede() {
+  const m = {};
+  getDespachos().forEach(function (d) {
+    if (!d.sede) return;
+    const o = m[d.numero] = m[d.numero] || {};
+    const s = o[d.sede] = o[d.sede] || {};
+    const k = String(d.idArticulo).trim().toUpperCase();
+    s[k] = (s[k] || 0) + d.cantidad;
+  });
+  return m;
 }
 
 // Avance sin despachar: la almacenera registra lo que ya tiene listo/separado para la orden.
@@ -705,9 +791,10 @@ function guardarAvanceOrden(data) {
     const cambios = [];
     const tol = toleranciaOrdenes();
     const colCerrada = headers.indexOf('LINEA_CERRADA');
+    const colDesc = headers.indexOf('DESCRIPCION') >= 0 ? headers.indexOf('DESCRIPCION') : 2;
     (data.lineas || []).forEach(function (l) {
-      const idArt = String(l.idArticulo);
-      const fila = filasOrden.find(function (i) { return String(values[i][colId]) === idArt; });
+      const idArt = String(l.idArticulo || '').trim() || String(l.descripcion || '(sin código)');
+      const fila = filaDeLineaOrden(filasOrden, values, colId, colDesc, l);
       if (fila === undefined) { errores.push(idArt + ': no pertenece a esta orden'); return; }
       const cantidad = Math.max(Number(l.cantidadPreparada) || 0, 0);
       const cerrada = colCerrada >= 0 && esLineaCerrada(values[fila][colCerrada]);
@@ -755,6 +842,26 @@ function guardarAvanceOrden(data) {
   }
 }
 
+// Reparte una salida entre las ubicaciones con stock: si una sola alcanza, sale de la más chica que alcance
+// (así no se abren dos rumas); si no, de las más grandes primero. null si no alcanza el stock total.
+// La misma regla está en modules/ordenes.js (repartirStockFront) para mostrar de dónde saldrá.
+function repartirStock(disponibles, cantidad) {
+  const conStock = disponibles.filter(function (d) { return d.hay > 0; });
+  const total = conStock.reduce(function (s, d) { return s + d.hay; }, 0);
+  if (total < cantidad) return null;
+  const alcanza = conStock.filter(function (d) { return d.hay >= cantidad; }).sort(function (a, b) { return a.hay - b.hay; });
+  if (alcanza.length) return [{ ubic: alcanza[0].ubic, cant: cantidad }];
+  const piezas = [];
+  let falta = cantidad;
+  conStock.slice().sort(function (a, b) { return b.hay - a.hay; }).forEach(function (d) {
+    if (falta <= 0) return;
+    const sale = Math.min(d.hay, falta);
+    piezas.push({ ubic: d.ubic, cant: sale });
+    falta -= sale;
+  });
+  return piezas;
+}
+
 function despacharOrden(data) {
   // data esperado: { numero, lineas: [{idArticulo, descripcion, idUbicacion, cantidadDespachar}], usuario, descontarStock }
   // descontarStock === false: mientras el stock de bolsas aún se está cargando, el despacho se registra
@@ -780,6 +887,7 @@ function despacharOrden(data) {
     const colEstadoLinea = headers.indexOf('ESTADO_LINEA');
     const colPrep = headers.indexOf('CANTIDAD_PREPARADA'); // -1 si nunca se guardó un avance
     const colCerrada = headers.indexOf('LINEA_CERRADA');
+    const colDescL = headers.indexOf('DESCRIPCION') >= 0 ? headers.indexOf('DESCRIPCION') : 2;
     const tol = toleranciaOrdenes();
     const lineaTerminada = function (i) {
       return esLineaCerrada(values[i][colCerrada]) || (Number(values[i][colCantDesp]) || 0) >= (Number(values[i][colCantSol]) || 0);
@@ -796,23 +904,28 @@ function despacharOrden(data) {
     const uh = ubicValues[0].map(String);
     const uUbic = uh.indexOf('ID_UBICACION'), uArt = uh.indexOf('ID'), uStock = uh.indexOf('STOCK_DISPONIBLE');
     const stock = {};
+    const ubicPorArt = {};
     for (let i = 1; i < ubicValues.length; i++) {
-      stock[String(ubicValues[i][uArt]) + '|' + String(ubicValues[i][uUbic])] = Number(ubicValues[i][uStock]) || 0;
+      const art = String(ubicValues[i][uArt]), ub = String(ubicValues[i][uUbic]);
+      stock[art + '|' + ub] = Number(ubicValues[i][uStock]) || 0;
+      ubicPorArt[art] = ubicPorArt[art] || [];
+      if (ubicPorArt[art].indexOf(ub) === -1) ubicPorArt[art].push(ub);
     }
 
     // 1) Validar todo. Si algo falla no se despacha nada (todo o nada).
     const errores = [];
+    const sinStock = [];
     const aplicar = [];
     const pendientePorFila = {};
     data.lineas.forEach(function (l) {
       const cantidad = Number(l.cantidadDespachar) || 0;
       if (cantidad <= 0) return;
-      const idArt = String(l.idArticulo);
-      const fila = filasOrden.find(function (i) { return String(values[i][colId]) === idArt; });
-      if (fila === undefined) { errores.push(idArt + ': no pertenece a esta orden'); return; }
-      if (descontarStock && !l.idUbicacion) { errores.push(idArt + ': elige de qué ubicación sale'); return; }
-
-      if (esLineaCerrada(values[fila][colCerrada])) { errores.push(idArt + ': ya está cerrado, no se puede despachar más'); return; }
+      const idArt = String(l.idArticulo || '').trim();
+      const fila = filaDeLineaOrden(filasOrden, values, colId, colDescL, l);
+      // Nombre para los avisos: el código o, si la línea no tiene código, su descripción
+      const nombreL = idArt || String(l.descripcion || '(sin código)');
+      if (fila === undefined) { errores.push(nombreL + ': no pertenece a esta orden'); return; }
+      if (esLineaCerrada(values[fila][colCerrada])) { errores.push(nombreL + ': ya está cerrado, no se puede despachar más'); return; }
       const solicitadaL = Number(values[fila][colCantSol]) || 0;
       const despachadaL = Number(values[fila][colCantDesp]) || 0;
       // Puede salir hasta el pedido + la tolerancia (ej. 10,000 pedidas → hasta 11,000 con ±10 %)
@@ -820,31 +933,51 @@ function despacharOrden(data) {
         pendientePorFila[fila] = Math.max(maximoConTolerancia(solicitadaL, tol) - despachadaL, 0);
       }
       if (cantidad > pendientePorFila[fila]) {
-        errores.push(idArt + ': como máximo pueden salir ' + pendientePorFila[fila] + ' (pedido + ' + Math.round(tol * 100) + ' %)'); return;
+        errores.push(nombreL + ': como máximo pueden salir ' + pendientePorFila[fila] + ' (pedido + ' + Math.round(tol * 100) + ' %)'); return;
       }
       // "Dar por completo": solo si con este despacho llega al mínimo aceptado (pedido − tolerancia)
       let cerrar = false;
       if (l.cerrarLinea === true && despachadaL + cantidad < solicitadaL) {
         if (despachadaL + cantidad < minimoConTolerancia(solicitadaL, tol)) {
-          errores.push(idArt + ': para darlo por completo debe llegar al menos a ' + minimoConTolerancia(solicitadaL, tol) + '. Si el cliente ya no quiere el resto, usa "Cerrar saldo".'); return;
+          errores.push(nombreL + ': para darlo por completo debe llegar al menos a ' + minimoConTolerancia(solicitadaL, tol) + '. Si el cliente ya no quiere el resto, usa "Cerrar saldo".'); return;
         }
         cerrar = true;
       }
+      // De dónde sale: la ubicación elegida o, si no se eligió, el sistema la reparte entre las que tienen stock
+      let piezas = [{ ubic: '', cant: cantidad }];
       if (descontarStock) {
-        const clave = idArt + '|' + String(l.idUbicacion);
-        if (stock[clave] === undefined) { errores.push(idArt + ': no está en la ubicación ' + l.idUbicacion); return; }
-        if (cantidad > stock[clave]) { errores.push(idArt + ': en ' + l.idUbicacion + ' solo hay ' + stock[clave]); return; }
-        stock[clave] -= cantidad;
+        if (l.idUbicacion) {
+          const clave = idArt + '|' + String(l.idUbicacion);
+          if (stock[clave] === undefined) { errores.push(idArt + ': no está en la ubicación ' + l.idUbicacion); return; }
+          if (cantidad > stock[clave]) { errores.push(idArt + ': en ' + l.idUbicacion + ' solo hay ' + stock[clave]); return; }
+          piezas = [{ ubic: String(l.idUbicacion), cant: cantidad }];
+        } else {
+          const disponibles = (ubicPorArt[idArt] || []).map(function (u) { return { ubic: u, hay: stock[idArt + '|' + u] }; });
+          const r = repartirStock(disponibles, cantidad);
+          if (!r) {
+            const hay = disponibles.reduce(function (s, d) { return s + Math.max(d.hay, 0); }, 0);
+            sinStock.push({ id: idArt, hay: hay, sale: cantidad });
+            errores.push(idArt + ': en el sistema solo hay ' + hay + ' y quieren salir ' + cantidad + '. Primero registra el ingreso (Stock → Ingreso de mercadería).');
+            return;
+          }
+          piezas = r;
+        }
+        piezas.forEach(function (p) { stock[idArt + '|' + p.ubic] -= p.cant; });
       }
 
       pendientePorFila[fila] -= cantidad;
-      aplicar.push({ fila: fila, idArticulo: l.idArticulo, descripcion: l.descripcion || '', idUbicacion: descontarStock ? l.idUbicacion : '', cantidad: cantidad, cerrar: cerrar });
+      piezas.forEach(function (p, k) {
+        // "Dar por completo" se aplica una sola vez (en la última parte)
+        aplicar.push({ fila: fila, idArticulo: l.idArticulo, descripcion: l.descripcion || '', idUbicacion: p.ubic, cantidad: p.cant, cerrar: cerrar && k === piezas.length - 1, sede: String(l.sede || '').slice(0, 60) });
+      });
     });
-    if (errores.length) return { ok: false, error: errores.join('\n') };
+    if (errores.length) return { ok: false, error: errores.join('\n'), sinStock: sinStock };
     if (!aplicar.length) return { ok: false, error: 'No hay cantidades a despachar.' };
 
     // 2) Aplicar: descontar stock, sumar lo despachado y registrar el despacho
     const despSheet = getHojaDespachos();
+    // Sede del cliente final a la que va cada línea (órdenes con reparto por sedes)
+    const colSedeDesp = aplicar.some(function (a) { return a.sede; }) ? asegurarColumna(despSheet, 'SEDE') : 0;
     const idDespacho = siguienteNumero(despSheet, 'ID_DESPACHO', 'DES-');
     const usuario = data.usuario || 'almacenero';
     const ahora = new Date();
@@ -857,7 +990,7 @@ function despacharOrden(data) {
           id_ubicacion: a.idUbicacion,
           tipo: 'Salida',
           cantidad: a.cantidad,
-          motivo: 'Despacho ' + idDespacho + ' de orden ' + numero,
+          motivo: 'Despacho ' + idDespacho + ' de orden ' + numero + (a.sede ? ' · ' + a.sede : ''),
           usuario: usuario
         });
         if (!mov.ok) throw new Error(a.idArticulo + ': ' + mov.error);
@@ -888,7 +1021,15 @@ function despacharOrden(data) {
       }
 
       despSheet.appendRow([idDespacho, numero, ahora, a.idArticulo, a.descripcion, a.cantidad, a.idUbicacion, usuario]);
-      guia.push({ id: a.idArticulo, descripcion: a.descripcion, cantidad: a.cantidad, ubicacion: a.idUbicacion });
+      if (colSedeDesp && a.sede) despSheet.getRange(despSheet.getLastRow(), colSedeDesp).setValue(a.sede);
+      // En la guía, un producto que salió de varias ubicaciones va en una sola línea (por sede, si la tiene)
+      const enGuia = guia.find(function (g) { return String(g.id) === String(a.idArticulo) && (g.sede || '') === a.sede; });
+      if (enGuia) {
+        enGuia.cantidad += a.cantidad;
+        if (a.idUbicacion) enGuia.ubicacion = enGuia.ubicacion ? enGuia.ubicacion + ', ' + a.idUbicacion : a.idUbicacion;
+      } else {
+        guia.push({ id: a.idArticulo, descripcion: a.descripcion, cantidad: a.cantidad, ubicacion: a.idUbicacion, sede: a.sede });
+      }
     });
 
     // 3) Estado de la orden mirando TODAS sus líneas (no solo las de este despacho)
@@ -2656,4 +2797,300 @@ function decidirDevolucion(data) {
   set('NOTA_DECISION', nota);
   if (idIngreso) set('ID_INGRESO', idIngreso);
   return { ok: true, estado: decision === 'stock' ? DEV_AL_STOCK : DEV_DESCARTADA, idIngreso: idIngreso };
+}
+
+// =====================================================================================
+// RESERVA DE BOVINAS (materia prima)
+// Para cada bovina (material): stock de hoy, consumo real de las selladoras en los últimos 30 días,
+// para cuántos días alcanza y si ya hay que pedir, según los días que demora el proveedor.
+// El encargado pide con "Solicitar pedido"; la solicitud queda Pendiente hasta que el dueño la
+// aprueba o rechaza con su PIN (propiedad del script PIN_APROBACION). Cuando llegan las bovinas,
+// se marca Recibida.
+// Cada artículo (bolsa de un cliente) puede tener su bovina de producción y una alternativa
+// (columnas BOBINA y BOBINA_ALT de ARTICULOS), para saber qué clientes dependen de cada bovina.
+// =====================================================================================
+const RESERVA_DIAS_CONSUMO = 30;     // ventana para medir el consumo
+const RESERVA_COLCHON_DIAS = 5;      // margen extra de seguridad
+const RESERVA_DIAS_PEDIDO = 15;      // lo que debe durar cada pedido, además de la reserva
+const RESERVA_DIAS_PROVEEDOR = 7;    // si no se ha escrito cuánto demora el proveedor
+const SOLICITUD_MP_HEADERS = ['ID', 'FECHA', 'ID_MATERIAL', 'DESCRIPCION', 'KG', 'BOVINAS', 'PROVEEDOR', 'FECHA_ENTREGA',
+  'MOTIVO', 'SOLICITADO_POR', 'ESTADO', 'DECIDIDO_POR', 'FECHA_DECISION', 'NOTA_DECISION', 'FECHA_RECIBIDA'];
+const SOL_PENDIENTE = 'Pendiente';
+const SOL_APROBADA = 'Aprobada';
+const SOL_RECHAZADA = 'Rechazada';
+const SOL_RECIBIDA = 'Recibida';
+const SOL_ANULADA = 'Anulada';
+
+function getHojaSolicitudesMp() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sh = ss.getSheetByName('SOLICITUDES_MP');
+  if (!sh) {
+    sh = ss.insertSheet('SOLICITUDES_MP');
+    sh.appendRow(SOLICITUD_MP_HEADERS);
+    sh.setFrozenRows(1);
+  }
+  SOLICITUD_MP_HEADERS.forEach(function (h) { asegurarColumna(sh, h); });
+  return sh;
+}
+
+function getSolicitudesMp() {
+  return sheetToObjects(getHojaSolicitudesMp())
+    .filter(function (s) { return s.ID; })
+    .map(function (s) {
+      return {
+        id: String(s.ID), fecha: fechaIso(s.FECHA), idMaterial: String(s.ID_MATERIAL || ''), descripcion: s.DESCRIPCION || '',
+        kg: Number(s.KG) || 0, bovinas: Number(s.BOVINAS) || 0, proveedor: s.PROVEEDOR || '', fechaEntrega: fechaIso(s.FECHA_ENTREGA),
+        motivo: s.MOTIVO || '', solicitadoPor: s.SOLICITADO_POR || '', estado: String(s.ESTADO || SOL_PENDIENTE),
+        decididoPor: s.DECIDIDO_POR || '', fechaDecision: fechaIso(s.FECHA_DECISION), notaDecision: s.NOTA_DECISION || '',
+        fechaRecibida: fechaIso(s.FECHA_RECIBIDA)
+      };
+    })
+    .reverse();
+}
+
+function fechaDeCelda(v) {
+  if (v instanceof Date) return v;
+  const d = v ? new Date(v) : null;
+  return d && !isNaN(d.getTime()) ? d : null;
+}
+
+function getReservaMp() {
+  const materiales = sheetToObjects(getSheet(SHEET_MATERIALES));
+  const bovinas = sheetToObjects(getSheet(SHEET_BOVINAS));
+  const produccion = sheetToObjects(getSheet(SHEET_PRODUCCION));
+  const desde = new Date(Date.now() - RESERVA_DIAS_CONSUMO * 86400000);
+
+  const materialDeBovina = {};
+  const agg = {};
+  const nuevoAgg = function () { return { stock: 0, nBov: 0, pesoIni: 0, nIni: 0, cons: 0, corridas: 0, prov: {}, ultimoIngreso: '' }; };
+  bovinas.forEach(function (b) {
+    if (!b.ID_MATERIAL) return;
+    materialDeBovina[b.ID_BOVINA] = b.ID_MATERIAL;
+    if (b.ESTADO === 'Faltante' || b.ESTADO === 'Eliminado') return;
+    const a = agg[b.ID_MATERIAL] || (agg[b.ID_MATERIAL] = nuevoAgg());
+    const peso = Number(b.PESO_ACTUAL) || 0;
+    if (peso > 0) { a.stock += peso; a.nBov++; }
+    const ini = Number(b.PESO_INICIAL) || 0;
+    if (ini > 0) { a.pesoIni += ini; a.nIni++; }
+    const p = String(b.PROVEEDOR || '').trim();
+    if (p) a.prov[p] = (a.prov[p] || 0) + 1;
+    const f = fechaIngresoBovina(b);
+    if (f && String(f) > a.ultimoIngreso) a.ultimoIngreso = String(f);
+  });
+  produccion.forEach(function (p) {
+    const usado = Number(p.PESO_UTILIZADO) || 0;
+    if (usado <= 0) return;
+    const f = fechaDeCelda(p['FECHA/HORA']);
+    if (!f || f < desde) return;
+    const mat = p.ID_MATERIAL || materialDeBovina[p.ID_MANGA];
+    if (!mat) return;
+    const a = agg[mat] || (agg[mat] = nuevoAgg());
+    a.cons += usado;
+    a.corridas++;
+  });
+
+  // Lo que todavía falta despachar de las órdenes activas, por artículo
+  const ordenesActivas = {};
+  sheetToObjects(getSheet(SHEET_ORDENES)).forEach(function (o) {
+    if (['Despachada', 'Cerrada', 'Anulada'].indexOf(String(o.ESTADO)) === -1) ordenesActivas[String(o.NUMERO)] = String(o.SOLICITANTE || '');
+  });
+  const faltaPorArticulo = {};
+  sheetToObjects(getSheet(SHEET_ORDENES_DETALLE)).forEach(function (l) {
+    const num = String(l.NUMERO_ORDEN);
+    if (ordenesActivas[num] === undefined || esLineaCerrada(l.LINEA_CERRADA)) return;
+    const falta = (Number(l.CANTIDAD_SOLICITADA) || 0) - (Number(l.CANTIDAD_DESPACHADA) || 0);
+    const id = String(l.ID_ARTICULO || '').trim();
+    if (falta <= 0 || !id) return;
+    (faltaPorArticulo[id] = faltaPorArticulo[id] || []).push({ orden: num, cliente: ordenesActivas[num], falta: falta });
+  });
+
+  const props = PropertiesService.getScriptProperties();
+  const diasProv = JSON.parse(props.getProperty('RESERVA_DIAS_PROVEEDOR') || '{}');
+
+  const solicitudes = getSolicitudesMp();
+  const enCurso = {};
+  solicitudes.forEach(function (s) {
+    if (s.estado === SOL_PENDIENTE || s.estado === SOL_APROBADA) (enCurso[s.idMaterial] = enCurso[s.idMaterial] || []).push(s);
+  });
+
+  const lista = materiales.map(function (m) {
+    const a = agg[m.ID] || nuevoAgg();
+    const consumoDia = a.cons / RESERVA_DIAS_CONSUMO;
+    const dias = Number(diasProv[m.ID]) > 0 ? Number(diasProv[m.ID]) : 0;
+    const diasUsar = dias || RESERVA_DIAS_PROVEEDOR;
+    const reserva = consumoDia * (diasUsar + RESERVA_COLCHON_DIAS);
+    const kgBovina = a.nIni ? a.pesoIni / a.nIni : 65;
+    let estado = 'SIN USO';
+    if (consumoDia > 0) estado = a.stock < reserva ? 'PEDIR' : (a.stock < reserva + consumoDia * RESERVA_COLCHON_DIAS ? 'PRONTO' : 'OK');
+    const kgPedir = estado === 'PEDIR' ? Math.max(reserva + consumoDia * RESERVA_DIAS_PEDIDO - a.stock, 0) : 0;
+    let provHabitual = '', maxP = 0;
+    Object.keys(a.prov).forEach(function (p) { if (a.prov[p] > maxP) { maxP = a.prov[p]; provHabitual = p; } });
+    return {
+      id: String(m.ID), descripcion: m.DESCRIPCION || '', stock: kg(a.stock), nBovinas: a.nBov,
+      consumo30: kg(a.cons), corridas30: a.corridas, consumoDia: kg(consumoDia),
+      alcanzaDias: consumoDia > 0 ? Math.round(a.stock / consumoDia * 10) / 10 : null,
+      diasProveedor: dias, diasProveedorUsados: diasUsar, reserva: kg(reserva), estado: estado,
+      kgPedir: kg(kgPedir), bovinasPedir: kgPedir > 0 ? Math.ceil(kgPedir / kgBovina) : 0, kgPorBovina: kg(kgBovina),
+      proveedor: provHabitual, ultimoIngreso: a.ultimoIngreso, solicitudes: enCurso[m.ID] || []
+    };
+  });
+
+  // Artículos con su bovina (para ver qué clientes dependen de cada una)
+  const articulos = sheetToObjects(getSheet(SHEET_ARTICULOS)).filter(function (x) { return x.ID; }).map(function (x) {
+    const id = String(x.ID);
+    return {
+      id: id, descripcion: x.DESCRIPCION || '', cliente: String(x.CLIENTE || '').trim(), empresa: x.EMPRESA || '',
+      ancho: x.ANCHO, largo: x.LARGO, espesor: x.ESPESOR, fuelle: x['C/F'] || '', color: x.COLORES || '', litraje: x.LITRAJE || '',
+      bobina: String(x.BOBINA || '').trim(), bobinaAlt: String(x.BOBINA_ALT || '').trim(), pesoMillar: Number(x.PESO_MILLAR) || 0,
+      pendiente: faltaPorArticulo[id] || []
+    };
+  });
+
+  return {
+    materiales: lista, articulos: articulos,
+    reglas: { diasConsumo: RESERVA_DIAS_CONSUMO, colchon: RESERVA_COLCHON_DIAS, diasPedido: RESERVA_DIAS_PEDIDO, diasProveedor: RESERVA_DIAS_PROVEEDOR },
+    pinConfigurado: !!props.getProperty('PIN_APROBACION')
+  };
+}
+
+function guardarDiasProveedor(data) {
+  const id = String(data.id_material || '').trim();
+  const dias = Math.round(Number(data.dias) || 0);
+  if (!id) return { ok: false, error: 'Falta la bovina' };
+  if (dias < 0 || dias > 180) return { ok: false, error: 'Los días deben estar entre 0 y 180' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const m = JSON.parse(props.getProperty('RESERVA_DIAS_PROVEEDOR') || '{}');
+    if (dias) m[id] = dias; else delete m[id];
+    props.setProperty('RESERVA_DIAS_PROVEEDOR', JSON.stringify(m));
+    return { ok: true, id_material: id, dias: dias };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Asigna la bovina de producción (y la alternativa) a los artículos. Se usa para cargar el cruce del
+// Excel de medidas y para corregir un artículo desde la pantalla. Solo acepta bovinas que existen.
+function guardarBobinasArticulos(data) {
+  const lista = Array.isArray(data.asignaciones) ? data.asignaciones.slice(0, 3000) : [];
+  if (!lista.length) return { ok: false, error: 'No llegó ninguna asignación' };
+  const soloVacios = data.soloVacios === true;
+  const materiales = {};
+  sheetToObjects(getSheet(SHEET_MATERIALES)).forEach(function (m) { materiales[String(m.ID)] = true; });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet(SHEET_ARTICULOS);
+    const colBob = asegurarColumna(sh, 'BOBINA');
+    const colAlt = asegurarColumna(sh, 'BOBINA_ALT');
+    const colPeso = asegurarColumna(sh, 'PESO_MILLAR');
+    const values = sh.getDataRange().getValues();
+    const colId = values[0].map(String).indexOf('ID');
+    const filaDe = {};
+    for (let i = 1; i < values.length; i++) filaDe[String(values[i][colId]).trim()] = i;
+    const bob = values.map(function (r) { return [r[colBob - 1]]; });
+    const alt = values.map(function (r) { return [r[colAlt - 1]]; });
+    const peso = values.map(function (r) { return [r[colPeso - 1]]; });
+    let cambiados = 0;
+    const errores = [];
+    lista.forEach(function (a) {
+      const id = String(a.id || '').trim();
+      const i = filaDe[id];
+      if (i === undefined) { errores.push(id + ': no existe el artículo'); return; }
+      const b = String(a.bobina || '').trim(), b2 = String(a.alternativa || '').trim();
+      if (b && !materiales[b]) { errores.push(id + ': la bovina ' + b + ' no existe'); return; }
+      if (b2 && !materiales[b2]) { errores.push(id + ': la bovina ' + b2 + ' no existe'); return; }
+      if (soloVacios && String(bob[i][0] || '').trim()) return;
+      if (String(bob[i][0] || '') !== b || String(alt[i][0] || '') !== b2) cambiados++;
+      bob[i][0] = b; alt[i][0] = b2;
+      if (a.pesoMillar !== undefined && a.pesoMillar !== '' && Number(a.pesoMillar) > 0) peso[i][0] = Number(a.pesoMillar);
+    });
+    if (values.length > 1) {
+      sh.getRange(2, colBob, values.length - 1, 1).setValues(bob.slice(1));
+      sh.getRange(2, colAlt, values.length - 1, 1).setValues(alt.slice(1));
+      sh.getRange(2, colPeso, values.length - 1, 1).setValues(peso.slice(1));
+    }
+    return { ok: true, cambiados: cambiados, errores: errores };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function solicitarMp(data) {
+  const idMat = String(data.id_material || '').trim();
+  const kgPedido = kg(data.kg);
+  const usuario = String(data.usuario || '').trim().slice(0, 60);
+  if (!idMat) return { ok: false, error: 'Falta la bovina' };
+  if (!(kgPedido > 0)) return { ok: false, error: 'Escribe cuántos kg pedir' };
+  if (!usuario) return { ok: false, error: 'Escribe tu nombre' };
+  const mat = sheetToObjects(getSheet(SHEET_MATERIALES)).find(function (m) { return String(m.ID) === idMat; });
+  if (!mat) return { ok: false, error: 'No existe la bovina ' + idMat };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getHojaSolicitudesMp();
+    const id = siguienteNumero(sh, 'ID', 'SOL-');
+    const h = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+    const fila = h.map(function () { return ''; });
+    const put = function (n, v) { const c = h.indexOf(n); if (c !== -1) fila[c] = v; };
+    put('ID', id); put('FECHA', new Date()); put('ID_MATERIAL', idMat); put('DESCRIPCION', mat.DESCRIPCION || '');
+    put('KG', kgPedido); put('BOVINAS', Math.max(Math.round(Number(data.bovinas) || 0), 0));
+    put('PROVEEDOR', String(data.proveedor || '').trim().slice(0, 80));
+    // "2026-12-23" del calendario se guarda como ese día al mediodía (si no, en Lima sale un día antes)
+    const ymd = String(data.fecha_entrega || '').match(/^(\d{4})-(\d\d)-(\d\d)$/);
+    const fe = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12) : fechaDeCelda(data.fecha_entrega);
+    put('FECHA_ENTREGA', fe || '');
+    put('MOTIVO', String(data.motivo || '').trim().slice(0, 300)); put('SOLICITADO_POR', usuario); put('ESTADO', SOL_PENDIENTE);
+    sh.appendRow(fila);
+    return { ok: true, id: id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// estado: Aprobada / Rechazada (necesitan el PIN del dueño), Recibida (llegaron las bovinas), Anulada
+function decidirSolicitudMp(data) {
+  const id = String(data.id || '').trim();
+  const estado = String(data.estado || '');
+  const usuario = String(data.usuario || '').trim().slice(0, 60);
+  const nota = String(data.nota || '').trim().slice(0, 300);
+  if ([SOL_APROBADA, SOL_RECHAZADA, SOL_RECIBIDA, SOL_ANULADA].indexOf(estado) === -1) return { ok: false, error: 'Estado no válido' };
+  if (!usuario) return { ok: false, error: 'Escribe tu nombre' };
+  if (estado === SOL_APROBADA || estado === SOL_RECHAZADA) {
+    const pin = PropertiesService.getScriptProperties().getProperty('PIN_APROBACION');
+    if (!pin) return { ok: false, error: 'Falta configurar el PIN de aprobación (propiedad PIN_APROBACION del script).' };
+    if (String(data.pin || '') !== String(pin)) return { ok: false, error: 'PIN incorrecto' };
+  }
+  if (estado === SOL_RECHAZADA && !nota) return { ok: false, error: 'Escribe por qué se rechaza' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getHojaSolicitudesMp();
+    const values = sh.getDataRange().getValues();
+    const h = values[0].map(String);
+    const c = function (n) { return h.indexOf(n); };
+    let fila = -1;
+    for (let k = 1; k < values.length; k++) { if (String(values[k][c('ID')]) === id) { fila = k; break; } }
+    if (fila === -1) return { ok: false, error: 'No se encontró la solicitud ' + id };
+    const actual = String(values[fila][c('ESTADO')] || SOL_PENDIENTE);
+    const permitido = {};
+    permitido[SOL_APROBADA] = [SOL_PENDIENTE];
+    permitido[SOL_RECHAZADA] = [SOL_PENDIENTE];
+    permitido[SOL_ANULADA] = [SOL_PENDIENTE, SOL_APROBADA];
+    permitido[SOL_RECIBIDA] = [SOL_APROBADA];
+    if (permitido[estado].indexOf(actual) === -1) return { ok: false, error: 'La solicitud está ' + actual + ': no se puede pasar a ' + estado };
+    const set = function (n, v) { sh.getRange(fila + 1, c(n) + 1).setValue(v); };
+    set('ESTADO', estado);
+    if (estado === SOL_RECIBIDA) {
+      set('FECHA_RECIBIDA', new Date());
+      if (nota) set('NOTA_DECISION', String(values[fila][c('NOTA_DECISION')] || '') + (values[fila][c('NOTA_DECISION')] ? ' · ' : '') + nota);
+    } else {
+      set('DECIDIDO_POR', usuario); set('FECHA_DECISION', new Date()); set('NOTA_DECISION', nota);
+    }
+    return { ok: true, id: id, estado: estado };
+  } finally {
+    lock.releaseLock();
+  }
 }

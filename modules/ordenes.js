@@ -240,7 +240,9 @@ function ordenCardHtml({ o, d, entrega }, hoy) {
   const principal = !activa ? ''
     : o.preorden
       ? `<button class="ord-btn" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 Ir preparando (no despachar)</button>`
-      : `<button class="ord-btn primario" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 ${{ 'Pendiente': 'Preparar', 'En preparación': 'Continuar preparando' }[o.estado] || 'Despachar lo que falta'}</button>`;
+      : o.reparto
+        ? `<button class="ord-btn primario" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 Atender por sede</button>`
+        : `<button class="ord-btn primario" data-action="preparar" data-numero="${escHtml(o.numero)}">📦 ${{ 'Pendiente': 'Preparar', 'En preparación': 'Continuar preparando' }[o.estado] || 'Despachar lo que falta'}</button>`;
   const avisoPre = o.preorden
     ? `<div class="ord-preorden">🚫 PRE-ORDEN — PROHIBIDO DESPACHAR hasta que cobranzas genere la orden oficial</div>` : '';
   const hoja = `<button class="ord-btn" data-action="hoja" data-numero="${escHtml(o.numero)}">🖨 Hoja</button>`;
@@ -259,6 +261,7 @@ function ordenCardHtml({ o, d, entrega }, hoy) {
           <span class="ord-num">${escHtml(o.numero)}</span>
           <span>Pedido ${fechaCorta(new Date(o.fecha))}</span>
           ${chipEntrega}
+          ${chipSedesHtml(o)}
         </div>
         <div class="ord-ver">Ver productos <span aria-hidden="true">›</span></div>
       </div>
@@ -484,10 +487,17 @@ function renderVerOrdenDespachos(lineas) {
     ? `<div class="modal-seccion">Despachos realizados</div>` +
       ids.map((id) => {
         const delDespacho = lineas.filter((l) => l.idDespacho === id);
-        const resumen = delDespacho.map((l) => `${l.descripcion} (${l.cantidad})`).join(', ');
+        // Un producto repartido en varias sedes (o ubicaciones) se resume en una sola entrada
+        const porProd = [];
+        delDespacho.forEach((l) => {
+          const p = porProd.find((x) => x.id === String(l.idArticulo));
+          if (p) p.cant += Number(l.cantidad) || 0; else porProd.push({ id: String(l.idArticulo), desc: l.descripcion, cant: Number(l.cantidad) || 0 });
+        });
+        const resumen = porProd.map((p) => `${p.desc} (${p.cant})`).join(', ');
+        const sedes = [...new Set(delDespacho.map((l) => l.sede).filter(Boolean))];
         return `
           <div class="desp-item">
-            <div class="desp-txt"><strong>${escHtml(id)}</strong> · ${new Date(delDespacho[0].fecha).toLocaleDateString('es-PE')}<div class="desp-res">${escHtml(resumen)}</div></div>
+            <div class="desp-txt"><strong>${escHtml(id)}</strong> · ${new Date(delDespacho[0].fecha).toLocaleDateString('es-PE')}${sedes.length ? ` · 📍 ${escHtml(sedes.join(', '))}` : ''}<div class="desp-res">${escHtml(resumen)}</div></div>
             <button class="ord-btn" data-reimprimir="${escHtml(id)}">🖨 Ver guía</button>
           </div>`;
       }).join('')
@@ -496,7 +506,14 @@ function renderVerOrdenDespachos(lineas) {
   cont.querySelectorAll('[data-reimprimir]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const delDespacho = despachosVista.filter((l) => l.idDespacho === btn.dataset.reimprimir);
-      const guia = delDespacho.map((l) => ({ id: l.idArticulo, descripcion: l.descripcion, cantidad: l.cantidad, ubicacion: l.idUbicacion }));
+      const guia = [];
+      delDespacho.forEach((l) => {
+        const previo = guia.find((g) => String(g.id) === String(l.idArticulo) && (g.sede || '') === (l.sede || ''));
+        if (previo) {
+          previo.cantidad += Number(l.cantidad) || 0;
+          if (l.idUbicacion) previo.ubicacion = previo.ubicacion ? previo.ubicacion + ', ' + l.idUbicacion : l.idUbicacion;
+        } else guia.push({ id: l.idArticulo, descripcion: l.descripcion, cantidad: Number(l.cantidad) || 0, ubicacion: l.idUbicacion, sede: l.sede || '' });
+      });
       mostrarGuia(delDespacho[0].numero, guia, btn.dataset.reimprimir, null, delDespacho[0].fecha);
       document.getElementById('guia-panel').scrollTop = 0;
     });
@@ -610,7 +627,59 @@ function crearOrdenNueva() {
 // ---------- Preparar y despachar ----------
 // Mientras el stock de bolsas se sigue cargando, el despacho NO se amarra al stock:
 // no pide ubicación, no valida existencias y no descuenta. Cuando el stock esté listo, cambiar a true.
+// El despacho descuenta del stock del sistema: si no figura stock suficiente, primero hay que registrar el ingreso.
 const DESCONTAR_STOCK_EN_DESPACHO = false;
+
+// Stock del sistema por producto: { 'BOL-1': { total, ubic: [{ ubic, almacen, hay }] } }
+let stockDespacho = null;
+function cargarStockDespacho() {
+  return fetch(`${API_URL}?action=stock&_=${Date.now()}`, { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((filas) => {
+      const m = {};
+      (Array.isArray(filas) ? filas : []).forEach((f) => {
+        const id = String(f.id);
+        const hay = Number(f.disponible) || 0;
+        if (!m[id]) m[id] = { total: 0, ubic: [] };
+        if (hay > 0 && f.ubicacion && f.ubicacion !== 'Sin ubicar') {
+          m[id].total += hay;
+          m[id].ubic.push({ ubic: String(f.ubicacion), almacen: f.almacen || '', hay });
+        }
+      });
+      stockDespacho = m;
+      pintarStockDespacho();
+      if (document.getElementById('salida-panel').classList.contains('show')) actualizarSalida();
+    })
+    .catch(() => { stockDespacho = null; });
+}
+function stockDe(id) { return (stockDespacho && stockDespacho[String(id)]) || { total: 0, ubic: [] }; }
+
+// Misma regla que repartirStock() del servidor: para mostrar de dónde va a salir
+function repartirStockFront(ubic, cantidad) {
+  const total = ubic.reduce((s, u) => s + u.hay, 0);
+  if (total < cantidad) return null;
+  const alcanza = ubic.filter((u) => u.hay >= cantidad).sort((a, b) => a.hay - b.hay);
+  if (alcanza.length) return [{ ubic: alcanza[0].ubic, cant: cantidad }];
+  const piezas = []; let falta = cantidad;
+  ubic.slice().sort((a, b) => b.hay - a.hay).forEach((u) => { if (falta > 0) { const s = Math.min(u.hay, falta); piezas.push({ ubic: u.ubic, cant: s }); falta -= s; } });
+  return piezas;
+}
+
+// En cada producto de "Preparar despacho": cuánto figura en el sistema
+function pintarStockDespacho() {
+  filasDespacho().forEach((fila) => {
+    const el = fila.querySelector('.dsp-stock');
+    if (!el) return;
+    if (!stockDespacho) { el.textContent = ''; return; }
+    const s = stockDe(fila.dataset.id);
+    const pendiente = Number(fila.dataset.pendiente) || 0;
+    const ok = s.total >= pendiente;
+    el.className = 'dsp-stock ' + (ok ? 'ok' : 'falta');
+    el.innerHTML = ok
+      ? `📦 En el sistema: <b>${fmtCant(s.total)}</b>${s.ubic.length ? ` <span>(${s.ubic.map((u) => escHtml(u.ubic) + ': ' + fmtCant(u.hay)).join(' · ')})</span>` : ''}`
+      : `⚠ En el sistema solo hay <b>${fmtCant(s.total)}</b> — faltan ${fmtCant(pendiente - s.total)} por ingresar antes de despachar todo`;
+  });
+}
 
 function abrirDespacho(numero) {
   const panel = document.getElementById('dispatch-panel');
@@ -632,13 +701,22 @@ function abrirDespacho(numero) {
       <div class="ord-cliente">${escHtml(d.cliente || orden.solicitante)}</div>
       <span class="ord-estado ${esPre ? 'preorden' : cls}">${esPre ? 'PRE-ORDEN' : escHtml(orden.estado)}</span>
     </div>
-    ${datos.length ? `<div class="ord-detalle">${datos.map(escHtml).join(' · ')}</div>` : ''}` : '';
+    ${datos.length ? `<div class="ord-detalle">${datos.map(escHtml).join(' · ')}</div>` : ''}
+    <div class="dsp-sedes" id="dispatch-sedes"></div>` : '';
+  // Reparto por sedes: arranca con la primera sede que todavía tiene algo pendiente
+  sedesElegidas = [];
+  if (orden && orden.reparto) {
+    const primera = resumenSedes(orden).find((s) => s.falta > 0);
+    if (primera) sedesElegidas = [primera.j];
+  }
+  pintarSelectorSedes();
   const btnDespachar = document.getElementById('dispatch-confirm');
   btnDespachar.disabled = esPre;
   btnDespachar.textContent = esPre ? '🚫 No se puede despachar (pre-orden)' : '🚚 Despachar';
 
   document.getElementById('dispatch-tbody').innerHTML = `<div class="ord-vacio">Cargando productos…</div>`;
   document.getElementById('dispatch-total').textContent = '';
+  if (DESCONTAR_STOCK_EN_DESPACHO) cargarStockDespacho();
 
   // Productos en memoria → al instante; luego se confirman con el servidor
   const enMemoria = detalleCache[numero];
@@ -668,6 +746,136 @@ function abrirDespacho(numero) {
 }
 
 const fmtCant = (n) => (Number(n) || 0).toLocaleString('es-PE');
+
+// ---------- Reparto por sedes ----------
+// Orden de un cliente (ej. SSAYS) que se entrega en varias sedes de un cliente suyo (ej. UPN).
+// Sigue siendo UNA tarjeta; al prepararla se elige qué sede (o sedes) se atiende y solo
+// aparecen sus productos y cantidades. Cada despacho queda registrado con su sede.
+let sedesElegidas = []; // índices de las sedes elegidas en el despacho; vacío = "Todas"
+
+function cantRepartoDe(rep, id, desc) {
+  const c = (rep && rep.cant) || {};
+  return c[String(id || '').trim().toUpperCase()] || c[String(desc || '').trim().toUpperCase()] || null;
+}
+function salioASede(orden, sede, id) {
+  return (((orden.despachadoSede || {})[sede] || {})[String(id || '').trim().toUpperCase()]) || 0;
+}
+function faltaSede(orden, j, id, desc) {
+  const arr = cantRepartoDe(orden.reparto, id, desc);
+  if (!arr) return 0;
+  return Math.max((Number(arr[j]) || 0) - salioASede(orden, orden.reparto.sedes[j], id), 0);
+}
+// Por sede: unidades que le tocan, cuánto ya salió y cuánto falta
+function resumenSedes(orden) {
+  const rep = orden.reparto;
+  return rep.sedes.map((sede, j) => {
+    let total = 0, salio = 0;
+    Object.keys(rep.cant || {}).forEach((k) => {
+      const n = Number(rep.cant[k][j]) || 0;
+      total += n;
+      salio += Math.min((((orden.despachadoSede || {})[sede] || {})[k]) || 0, n);
+    });
+    return { sede, j, total, salio, falta: Math.max(total - salio, 0) };
+  }).filter((s) => s.total > 0);
+}
+function chipSedesHtml(o) {
+  if (!o.reparto) return '';
+  const rs = resumenSedes(o);
+  if (!rs.length) return '';
+  const listas = rs.filter((s) => s.falta === 0).length;
+  return `<span class="ord-chip sedes">📍 ${escHtml(o.reparto.subcliente || 'Sedes')} · ${rs.length} sede${rs.length === 1 ? '' : 's'}${listas ? ` · ${listas} atendida${listas === 1 ? '' : 's'}` : ''}</span>`;
+}
+function ordenDespacho() {
+  const numero = document.getElementById('dispatch-panel').dataset.numero;
+  return ordenesData.find((o) => o.numero === numero) || null;
+}
+// Sedes entre las que se reparte lo que sale: las elegidas o, con "Todas", todas en su orden
+function sedesActivas(orden) {
+  if (!orden || !orden.reparto) return [];
+  return sedesElegidas.length ? sedesElegidas.slice().sort((a, b) => a - b) : orden.reparto.sedes.map((_, j) => j);
+}
+// Cuánto de lo que sube va a cada sede (primero lo que le falta a cada una, en orden)
+function repartirEnSedes(orden, id, desc, cantidad) {
+  const idx = sedesActivas(orden);
+  if (!idx.length || !cantRepartoDe(orden.reparto, id, desc)) return null;
+  let resto = cantidad;
+  const out = [];
+  idx.forEach((j) => {
+    if (resto <= 0) return;
+    const c = Math.min(faltaSede(orden, j, id, desc), resto);
+    if (c > 0) { out.push({ sede: orden.reparto.sedes[j], cant: c }); resto -= c; }
+  });
+  // Producción de más (tolerancia): va con la última sede que recibe
+  if (resto > 0) {
+    if (out.length) out[out.length - 1].cant += resto;
+    else out.push({ sede: orden.reparto.sedes[idx[0]], cant: resto });
+  }
+  return out;
+}
+
+function pintarSelectorSedes() {
+  const orden = ordenDespacho();
+  const cont = document.getElementById('dispatch-sedes');
+  if (!cont) return;
+  if (!orden || !orden.reparto || !resumenSedes(orden).length) { cont.innerHTML = ''; return; }
+  const rs = resumenSedes(orden);
+  cont.innerHTML = `
+    <div class="dsp-sedes-tit">📍 ${escHtml(orden.reparto.subcliente || 'Reparto por sedes')} — ¿qué sede vas a atender? <small>Puedes marcar varias si salen juntas.</small></div>
+    <div class="dsp-sedes-chips">
+      ${rs.map((s) => `<button type="button" class="dsp-sede${sedesElegidas.includes(s.j) ? ' activa' : ''}${s.falta === 0 ? ' lista' : ''}" data-sede="${s.j}">
+        <b>${s.falta === 0 ? '✔ ' : ''}${escHtml(s.sede)}</b><small>${s.falta === 0 ? 'atendida' : s.salio ? `faltan ${fmtCant(s.falta)} de ${fmtCant(s.total)}` : `${fmtCant(s.total)} unid.`}</small></button>`).join('')}
+      <button type="button" class="dsp-sede todas${sedesElegidas.length ? '' : ' activa'}" data-sede="todas"><b>Todas</b><small>orden completa</small></button>
+    </div>`;
+  cont.querySelectorAll('[data-sede]').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.sede === 'todas') sedesElegidas = [];
+    else {
+      const j = Number(b.dataset.sede);
+      sedesElegidas = sedesElegidas.includes(j) ? sedesElegidas.filter((x) => x !== j) : sedesElegidas.concat([j]);
+    }
+    // Al cambiar de sede se vuelve a cargar lo que le toca (lo escrito era para la otra sede)
+    filasDespacho().forEach((f) => { delete f.dataset.tocado; });
+    pintarSelectorSedes();
+    aplicarSedesDespacho();
+  }));
+}
+
+// Muestra en cada producto lo que va a la(s) sede(s) elegida(s) y oculta los que no les tocan
+function aplicarSedesDespacho() {
+  const orden = ordenDespacho();
+  const conRep = !!(orden && orden.reparto);
+  const filtro = conRep && sedesElegidas.length > 0;
+  let visibles = 0;
+  filasDespacho().forEach((fila) => {
+    const pendiente = Number(fila.dataset.pendiente) || 0;
+    const info = fila.querySelector('.dsp-sede-info');
+    let objetivo = pendiente;
+    if (conRep) {
+      const idx = filtro ? sedesElegidas.slice().sort((a, b) => a - b) : orden.reparto.sedes.map((_, j) => j);
+      const partes = idx.map((j) => ({ sede: orden.reparto.sedes[j], falta: faltaSede(orden, j, fila.dataset.id, fila.dataset.descripcion) })).filter((p) => p.falta > 0);
+      if (filtro) objetivo = Math.min(partes.reduce((s, p) => s + p.falta, 0), pendiente);
+      if (info) info.innerHTML = partes.length ? '📍 ' + partes.map((p) => `${escHtml(p.sede)}: <b>${fmtCant(p.falta)}</b>`).join(' · ') : '';
+    } else if (info) info.innerHTML = '';
+    fila.dataset.objetivo = objetivo;
+    const fuera = filtro && objetivo <= 0;
+    fila.classList.toggle('fuera-sede', fuera);
+    if (!fuera) visibles++;
+    const lbl = fila.querySelector('.dsp-falta span');
+    if (lbl) lbl.textContent = filtro ? 'Falta (sede)' : 'Falta';
+    // El avance guardado es de toda la orden: para una sede se carga solo lo que le toca
+    if (conRep && !fila.dataset.tocado) {
+      const prep = Number(fila.dataset.preparada) || 0;
+      fila.querySelector('.disp-cantidad').value = prep ? (Math.min(prep, objetivo) || '') : '';
+    }
+    fila.querySelector('.disp-completo').textContent = `✓ Todo (${fmtCant(objetivo)})`;
+    actualizarFaltaFila(fila);
+  });
+  const vacio = document.getElementById('dispatch-sede-vacia');
+  if (vacio) vacio.remove();
+  if (filtro && !visibles) {
+    document.getElementById('dispatch-tbody').insertAdjacentHTML('afterbegin',
+      `<div class="ord-vacio" id="dispatch-sede-vacia">✔ No queda nada pendiente para la(s) sede(s) elegida(s).</div>`);
+  }
+}
 
 // Una tarjeta por producto: cuánto se pidió, cuánto salió ya, y una casilla grande para "listo / sale".
 // "Falta" se recalcula mientras se escribe.
@@ -699,6 +907,8 @@ function renderDespachoTabla(detalle) {
       <div class="dsp-card${enSell ? ' en-selladora' : ''}" data-id="${escHtml(linea.idArticulo)}" data-descripcion="${escHtml(linea.descripcion)}" data-pedido="${pedido}" data-despachado="${despachado}" data-pendiente="${pendiente}" data-maximo="${maximo}" data-preparada="${preparada}" data-selladora="${enSell ? '1' : ''}">
         ${titulo}
         <div class="dsp-sell-aviso">🏭 Se está haciendo en la selladora</div>
+        <div class="dsp-sede-info"></div>
+        <div class="dsp-stock"></div>
         <div class="dsp-nums">
           <div><span>Pedido</span><b>${fmtCant(pedido)}</b></div>
           <div><span>Ya salió</span><b>${despachado ? fmtCant(despachado) : '—'}</b></div>
@@ -719,16 +929,25 @@ function renderDespachoTabla(detalle) {
 
   cont.querySelectorAll('.dsp-card[data-id]').forEach((fila) => {
     actualizarFaltaFila(fila);
-    fila.querySelector('.disp-cantidad').addEventListener('input', () => actualizarFaltaFila(fila));
+    fila.querySelector('.disp-cantidad').addEventListener('input', () => { fila.dataset.tocado = '1'; actualizarFaltaFila(fila); });
     fila.querySelector('.disp-completo').addEventListener('click', () => {
       const input = fila.querySelector('.disp-cantidad');
+      const meta = objetivoFila(fila);
+      fila.dataset.tocado = '1';
       // Segundo toque en "Todo" lo deja en cero (por si se tocó sin querer)
-      input.value = (parseInt(input.value, 10) || 0) === Number(fila.dataset.pendiente) ? '' : fila.dataset.pendiente;
+      input.value = (parseInt(input.value, 10) || 0) === meta ? '' : meta;
       actualizarFaltaFila(fila);
     });
     fila.querySelector('.dsp-btn-sell').addEventListener('click', () => marcarEnSelladora(fila));
   });
+  aplicarSedesDespacho();
   actualizarTotalDespacho();
+  pintarStockDespacho();
+}
+
+// Lo que corresponde sacar de este producto: lo que falta de la orden o, con sede elegida, lo de esa sede
+function objetivoFila(fila) {
+  return fila.dataset.objetivo !== undefined ? Number(fila.dataset.objetivo) || 0 : Number(fila.dataset.pendiente) || 0;
 }
 
 // "En selladora": el material aún se está sellando en la máquina. Se guarda al instante
@@ -743,7 +962,7 @@ function marcarEnSelladora(fila) {
     method: 'POST',
     body: JSON.stringify({
       action: 'guardar_avance', numero, usuario: 'almacenero',
-      lineas: [{ idArticulo: fila.dataset.id, cantidadPreparada: Number(fila.dataset.preparada) || 0, enSelladora: nuevo }]
+      lineas: [{ idArticulo: fila.dataset.id, descripcion: fila.dataset.descripcion, cantidadPreparada: Number(fila.dataset.preparada) || 0, enSelladora: nuevo }]
     })
   })
     .then((r) => r.json())
@@ -770,11 +989,12 @@ function filasDespacho() {
 function actualizarFaltaFila(fila) {
   const pendiente = Number(fila.dataset.pendiente) || 0;
   const maximo = Number(fila.dataset.maximo) || pendiente;
+  const meta = objetivoFila(fila); // con sede elegida: lo que le toca a esa sede
   const input = fila.querySelector('.disp-cantidad');
   let sale = parseInt(input.value, 10) || 0;
   if (sale < 0) { sale = 0; input.value = ''; }
   if (sale > maximo) { sale = maximo; input.value = maximo; }
-  const falta = Math.max(pendiente - sale, 0);
+  const falta = Math.max(meta - sale, 0);
   // Producción de más, dentro de la tolerancia
   const extra = fila.querySelector('.dsp-extra');
   if (extra) {
@@ -787,12 +1007,12 @@ function actualizarFaltaFila(fila) {
   fila.querySelector('.dsp-falta').classList.toggle('cero', falta === 0);
   fila.classList.toggle('completo', sale > 0 && falta === 0);
   fila.classList.toggle('con-cantidad', sale > 0);
-  fila.querySelector('.disp-completo').classList.toggle('activo', sale > 0 && sale >= pendiente);
+  fila.querySelector('.disp-completo').classList.toggle('activo', sale > 0 && sale >= meta);
   actualizarTotalDespacho();
 }
 
 function actualizarTotalDespacho() {
-  const filas = filasDespacho();
+  const filas = filasDespacho().filter((f) => !f.classList.contains('fuera-sede'));
   const conCantidad = filas.filter((f) => (parseInt(f.querySelector('.disp-cantidad').value, 10) || 0) > 0);
   const unidades = conCantidad.reduce((s, f) => s + (parseInt(f.querySelector('.disp-cantidad').value, 10) || 0), 0);
   const el = document.getElementById('dispatch-total');
@@ -804,7 +1024,9 @@ function actualizarTotalDespacho() {
 // "Marcar todo completo": llena cada producto con lo que falta
 function despacharTodoLoQueHay() {
   filasDespacho().forEach((fila) => {
-    fila.querySelector('.disp-cantidad').value = fila.dataset.pendiente;
+    if (fila.classList.contains('fuera-sede')) return;
+    fila.dataset.tocado = '1';
+    fila.querySelector('.disp-cantidad').value = objetivoFila(fila) || '';
     actualizarFaltaFila(fila);
   });
 }
@@ -814,11 +1036,14 @@ function despacharTodoLoQueHay() {
 function guardarAvance() {
   const numero = document.getElementById('dispatch-panel').dataset.numero;
   const lineas = [];
+  const porSede = sedesElegidas.length > 0;
   filasDespacho().forEach((fila) => {
-    const cantidad = parseInt(fila.querySelector('.disp-cantidad').value, 10) || 0;
+    let cantidad = parseInt(fila.querySelector('.disp-cantidad').value, 10) || 0;
+    // Atendiendo una sede, la casilla muestra solo lo de esa sede: no se pierde lo listo para las demás
+    if (porSede) cantidad = Math.max(cantidad, Number(fila.dataset.preparada) || 0);
     // Se envían también los ceros para poder borrar un avance guardado por error
     if (cantidad > 0 || Number(fila.dataset.preparada) > 0) {
-      lineas.push({ idArticulo: fila.dataset.id, cantidadPreparada: cantidad });
+      lineas.push({ idArticulo: fila.dataset.id, descripcion: fila.dataset.descripcion, cantidadPreparada: cantidad });
     }
   });
   if (!lineas.length) { alert('No hay nada que guardar. Escribe cuánto está listo o toca "✓ Todo".'); return; }
@@ -860,6 +1085,7 @@ function preordenBloqueada() {
 function abrirEleccionSalida() {
   if (preordenBloqueada()) return;
   const listos = filasDespacho()
+    .filter((fila) => !fila.classList.contains('fuera-sede'))
     .map((fila) => ({ fila, cantidad: parseInt(fila.querySelector('.disp-cantidad').value, 10) || 0 }))
     .filter((x) => x.cantidad > 0);
   if (!listos.length) { alert('No hay nada listo. Escribe cuánto está listo de cada producto o toca "✓ Todo".'); return; }
@@ -868,11 +1094,13 @@ function abrirEleccionSalida() {
   document.getElementById('salida-lista').innerHTML = listos.map(({ fila, cantidad }, i) => {
     const maximo = Number(fila.dataset.maximo) || Number(fila.dataset.pendiente) || 0;
     return `
-      <div class="sal-item marcado" data-id="${escHtml(fila.dataset.id)}" data-pedido="${fila.dataset.pedido}" data-despachado="${fila.dataset.despachado}" data-pendiente="${fila.dataset.pendiente}">
+      <div class="sal-item marcado" data-id="${escHtml(fila.dataset.id)}" data-descripcion="${escHtml(fila.dataset.descripcion)}" data-pedido="${fila.dataset.pedido}" data-despachado="${fila.dataset.despachado}" data-pendiente="${fila.dataset.pendiente}">
         <input type="checkbox" class="sal-check" id="sal-c-${i}" checked />
         <div class="sal-texto">
           <label class="dsp-head" for="sal-c-${i}"><span class="dsp-id">${escHtml(fila.dataset.id)}</span><span class="dsp-desc">${escHtml(fila.dataset.descripcion)}</span></label>
           <div class="sal-cant">Sube: <input type="number" class="sal-num" value="${cantidad}" min="1" max="${maximo}" inputmode="numeric" /> <span class="sal-estado"></span></div>
+          <div class="sal-sedes"></div>
+          <div class="sal-stock"></div>
           <label class="sal-cerrar"><input type="checkbox" class="sal-cerrar-check" /> <span class="sal-cerrar-txt"></span></label>
         </div>
       </div>`;
@@ -911,21 +1139,52 @@ function itemsSalida() {
 
 function actualizarSalida() {
   const items = itemsSalida();
-  let marcados = 0, unidades = 0;
+  let marcados = 0, unidades = 0, sinStock = 0;
   items.forEach((item) => {
     const on = item.querySelector('.sal-check').checked;
     item.classList.toggle('marcado', on);
     const sube = parseInt(item.querySelector('.sal-num').value, 10) || 0;
     if (on) { marcados++; unidades += sube; }
     estadoItemSalida(item, on ? sube : 0);
+    // A qué sede va (con reparto por sedes)
+    const elSedes = item.querySelector('.sal-sedes');
+    if (elSedes) {
+      const orden = ordenDespacho();
+      const partes = on && sube && orden && orden.reparto ? repartirEnSedes(orden, item.dataset.id, item.dataset.descripcion, sube) : null;
+      elSedes.innerHTML = partes ? '📍 ' + partes.map((p) => `${escHtml(p.sede)}: <b>${fmtCant(p.cant)}</b>`).join(' · ') : '';
+    }
+    if (!stockItemSalida(item, on ? sube : 0)) sinStock++;
   });
-  document.getElementById('salida-total').textContent = marcados
-    ? `Suben ${marcados} de ${items.length} productos · ${fmtCant(unidades)} unidades`
+  const total = document.getElementById('salida-total');
+  const cargandoStock = DESCONTAR_STOCK_EN_DESPACHO && !stockDespacho;
+  total.classList.toggle('sal-total-falta', sinStock > 0);
+  total.textContent = sinStock
+    ? `⚠ ${sinStock} producto${sinStock === 1 ? '' : 's'} sin stock suficiente en el sistema. Regístralo primero en Stock → Ingreso de mercadería, o baja la cantidad.`
+    : cargandoStock ? 'Consultando el stock del sistema…'
+    : marcados ? `Suben ${marcados} de ${items.length} productos · ${fmtCant(unidades)} unidades`
     : 'Marca lo que sube al camión';
   const btn = document.getElementById('salida-confirmar');
-  btn.disabled = marcados === 0;
-  btn.textContent = marcados ? `🚚 Despachar ${marcados} producto${marcados === 1 ? '' : 's'}` : '🚚 Despachar';
+  btn.disabled = marcados === 0 || sinStock > 0 || cargandoStock;
+  btn.textContent = sinStock ? '🚫 Falta stock en el sistema' : marcados ? `🚚 Despachar ${marcados} producto${marcados === 1 ? '' : 's'}` : '🚚 Despachar';
   document.getElementById('salida-todos').textContent = marcados === items.length ? 'Quitar todos' : 'Marcar todos';
+}
+
+// Stock del sistema para lo que sube: de dónde sale, o cuánto falta ingresar. false si no alcanza.
+function stockItemSalida(item, sube) {
+  const el = item.querySelector('.sal-stock');
+  if (!DESCONTAR_STOCK_EN_DESPACHO || !el) return true;
+  if (!stockDespacho) { el.className = 'sal-stock'; el.textContent = 'Consultando stock…'; return true; }
+  const s = stockDe(item.dataset.id);
+  if (!sube) { el.className = 'sal-stock'; el.textContent = `En el sistema: ${fmtCant(s.total)}`; return true; }
+  const piezas = repartirStockFront(s.ubic, sube);
+  if (!piezas) {
+    el.className = 'sal-stock falta';
+    el.innerHTML = `⚠ En el sistema solo hay <b>${fmtCant(s.total)}</b>: faltan <b>${fmtCant(sube - s.total)}</b>. Registra el ingreso antes de despachar.`;
+    return false;
+  }
+  el.className = 'sal-stock ok';
+  el.textContent = 'Sale de: ' + piezas.map((p) => `${p.ubic} (${fmtCant(p.cant)})`).join(' + ');
+  return true;
 }
 
 // Cómo queda el producto con lo que sube: completo, con producción de más, parcial,
@@ -968,6 +1227,8 @@ function confirmarDespacho() {
   const numero = document.getElementById('dispatch-panel').dataset.numero;
   const lineas = [];
   const seQuedan = []; // listos que no suben: se guardan como avance
+  const orden = ordenDespacho();
+  const porSede = sedesElegidas.length > 0;
 
   itemsSalida().forEach((item) => {
     const fila = filasDespacho().find((f) => f.dataset.id === item.dataset.id);
@@ -976,12 +1237,20 @@ function confirmarDespacho() {
     const sube = item.querySelector('.sal-check').checked ? (parseInt(item.querySelector('.sal-num').value, 10) || 0) : 0;
     if (sube > 0) {
       const cerrarLinea = item.querySelector('.sal-cerrar').classList.contains('ver') && item.querySelector('.sal-cerrar-check').checked;
-      lineas.push({ idArticulo: fila.dataset.id, descripcion: fila.dataset.descripcion, idUbicacion: '', cantidadDespachar: sube, cerrarLinea });
+      // Con reparto por sedes, cada sede va en su propia línea (así queda registrado qué salió a cada una)
+      const partes = orden && orden.reparto ? repartirEnSedes(orden, fila.dataset.id, fila.dataset.descripcion, sube) : null;
+      if (partes && partes.length) {
+        partes.forEach((p, k) => lineas.push({ idArticulo: fila.dataset.id, descripcion: fila.dataset.descripcion, idUbicacion: '', cantidadDespachar: p.cant, sede: p.sede, cerrarLinea: cerrarLinea && k === partes.length - 1 }));
+      } else {
+        lineas.push({ idArticulo: fila.dataset.id, descripcion: fila.dataset.descripcion, idUbicacion: '', cantidadDespachar: sube, cerrarLinea });
+      }
     }
     // Lo listo que no sube (todo o una parte) queda anotado para el próximo camión
     const resto = Math.max(listo - sube, 0);
     if (resto > 0 || Number(fila.dataset.preparada) > 0) {
-      seQuedan.push({ idArticulo: fila.dataset.id, cantidadPreparada: resto + sube });
+      // Atendiendo una sede, no se pierde lo que ya estaba listo para las demás
+      const prep = porSede ? Math.max(resto + sube, Number(fila.dataset.preparada) || 0) : resto + sube;
+      seQuedan.push({ idArticulo: fila.dataset.id, descripcion: fila.dataset.descripcion, cantidadPreparada: prep });
     }
   });
 
@@ -1013,6 +1282,10 @@ function confirmarDespacho() {
       } else if (resultado.preorden) {
         alert(resultado.error);
         fetchOrdenes();
+      } else if (resultado.sinStock && resultado.sinStock.length) {
+        // Otro despacho o ajuste se llevó el stock mientras tanto: se vuelve a consultar
+        alert('🚫 No se despachó nada: falta stock en el sistema.\n\n' + resultado.error);
+        cargarStockDespacho();
       } else if (/ubicaci[oó]n/i.test(resultado.error || '')) {
         // El Apps Script publicado todavía es la versión que exige stock
         alert('El servidor del ERP aún pide ubicación y stock para despachar.\nHay que publicar la nueva versión del Apps Script (Codigo.gs).');
@@ -1160,15 +1433,23 @@ function imprimirDocumento(html) {
 // ---------- Guía de salida: solo lo que sube al camión ----------
 function mostrarGuia(numero, guia, idDespacho, estado, fechaDespacho) {
   const orden = ordenesData.find((o) => o.numero === numero) || { numero, solicitante: '', observaciones: '' };
-  const d = datosHojaOrden(orden);
+  const d = Object.assign({}, datosHojaOrden(orden));
   const fmt = (n) => (Number(n) || 0).toLocaleString('es-PE');
   const fecha = new Date(fechaDespacho || Date.now()).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const total = guia.reduce((s, g) => s + (Number(g.cantidad) || 0), 0);
   // Mientras el despacho no se amarra al stock no hay ubicación: la columna no se muestra
   const conUbic = guia.some((g) => g.ubicacion);
+  // Reparto por sedes: columna "Sede", productos agrupados por sede y las sedes en "Sede / entrega"
+  const conSede = guia.some((g) => g.sede);
+  if (conSede) {
+    const orden_s = (orden.reparto && orden.reparto.sedes) || [];
+    guia = guia.slice().sort((a, b) => orden_s.indexOf(a.sede) - orden_s.indexOf(b.sede));
+    const sedes = [...new Set(guia.map((g) => g.sede).filter(Boolean))];
+    d.sede = sedes.join(', ') + (orden.reparto && orden.reparto.subcliente ? ` (${orden.reparto.subcliente})` : '');
+  }
   const filas = guia.map((g, i) => `
     <tr>
-      <td class="hoja-centro">${i + 1}</td><td>${escHoja(g.id)}</td><td>${escHoja(g.descripcion)}</td>
+      <td class="hoja-centro">${i + 1}</td><td>${escHoja(g.id)}</td><td>${escHoja(g.descripcion)}</td>${conSede ? `<td>${escHoja(g.sede || '—')}</td>` : ''}
       <td class="hoja-num">${fmt(g.cantidad)}</td>${conUbic ? `<td>${escHoja(g.ubicacion)}</td>` : ''}<td></td>
     </tr>`).join('');
 
@@ -1192,11 +1473,11 @@ function mostrarGuia(numero, guia, idDespacho, estado, fechaDespacho) {
       </tbody></table>
       <table class="hoja-items">
         <thead><tr>
-          <th style="width:30px;">Ítem</th><th style="width:50px;">Código</th><th>Producto</th>
+          <th style="width:30px;">Ítem</th><th style="width:50px;">Código</th><th>Producto</th>${conSede ? '<th style="width:110px;">Sede</th>' : ''}
           <th style="width:80px;">Cantidad</th>${conUbic ? '<th style="width:96px;">Ubicación</th>' : ''}<th style="width:34px;">✓</th>
         </tr></thead>
         <tbody>${filas}</tbody>
-        <tfoot><tr><th colspan="3" style="text-align:right;">Total</th><th class="hoja-num">${fmt(total)}</th><th colspan="${conUbic ? 2 : 1}"></th></tr></tfoot>
+        <tfoot><tr><th colspan="${conSede ? 4 : 3}" style="text-align:right;">Total</th><th class="hoja-num">${fmt(total)}</th><th colspan="${conUbic ? 2 : 1}"></th></tr></tfoot>
       </table>
       <div class="hoja-obs"><strong>Observaciones</strong><div>${escHoja(d.notas.join(' · '))}</div></div>
       <div class="hoja-firmas">
@@ -1206,7 +1487,7 @@ function mostrarGuia(numero, guia, idDespacho, estado, fechaDespacho) {
       </div>
     </div>`;
   // Para armar el PDF (compartir / descargar) con los mismos datos
-  guiaActual = { numero, guia, idDespacho, estado, fecha, d, total, conUbic };
+  guiaActual = { numero, guia, idDespacho, estado, fecha, d, total, conUbic, conSede };
   document.getElementById('guia-panel').classList.add('show');
 }
 
@@ -1274,14 +1555,15 @@ async function generarPdfGuia() {
 
   // Productos
   // (la fuente del PDF no tiene el símbolo ✓: se usa "OK" para la casilla de revisión)
-  const head = ['Ítem', 'Código', 'Producto', 'Cantidad'].concat(g.conUbic ? ['Ubicación'] : []).concat(['OK']);
-  const body = g.guia.map((x, i) => [i + 1, x.id, x.descripcion, fmt(x.cantidad)].concat(g.conUbic ? [x.ubicacion || ''] : []).concat(['']));
+  const head = ['Ítem', 'Código', 'Producto'].concat(g.conSede ? ['Sede'] : []).concat(['Cantidad']).concat(g.conUbic ? ['Ubicación'] : []).concat(['OK']);
+  const body = g.guia.map((x, i) => [i + 1, x.id, x.descripcion].concat(g.conSede ? [x.sede || '—'] : []).concat([fmt(x.cantidad)]).concat(g.conUbic ? [x.ubicacion || ''] : []).concat(['']));
+  const colCant = g.conSede ? 4 : 3;
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 5, head: [head], body,
-    foot: [[{ content: 'Total', colSpan: 3, styles: { halign: 'right' } }, fmt(g.total)].concat(g.conUbic ? [''] : []).concat([''])],
+    foot: [[{ content: 'Total', colSpan: colCant, styles: { halign: 'right' } }, fmt(g.total)].concat(g.conUbic ? [''] : []).concat([''])],
     theme: 'grid', styles: { fontSize: 9.5, cellPadding: 2.2 },
     headStyles: { fillColor: azul, textColor: 255 }, footStyles: { fillColor: [235, 235, 235], textColor: 20, fontStyle: 'bold' },
-    columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 1: { cellWidth: 20 }, 3: { halign: 'right', cellWidth: 26 } }
+    columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 1: { cellWidth: 20 }, [colCant]: { halign: 'right', cellWidth: 26 } }
   });
 
   // Observaciones y firmas

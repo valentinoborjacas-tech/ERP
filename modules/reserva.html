@@ -1,0 +1,82 @@
+<div class="module-title">Reserva de bovinas</div>
+<div class="module-subtitle">Cuánto queda de cada bovina, para cuántos días alcanza según lo que gastan las selladoras y cuáles hay que pedir ya. El pedido se solicita aquí y el dueño lo aprueba.</div>
+
+<div class="rv-metricas">
+  <div class="metric-card"><div class="metric-label">Hay que pedir</div><div class="metric-value" style="color:var(--danger);" id="rv-m-pedir">—</div></div>
+  <div class="metric-card"><div class="metric-label">Pedir pronto</div><div class="metric-value" style="color:#b7791f;" id="rv-m-pronto">—</div></div>
+  <div class="metric-card"><div class="metric-label">Solicitudes por aprobar</div><div class="metric-value" id="rv-m-pend">—</div></div>
+  <div class="metric-card"><div class="metric-label">Pedidos en camino</div><div class="metric-value" style="color:var(--ok);" id="rv-m-camino">—</div></div>
+</div>
+
+<div class="ord-tabs" role="tablist" style="margin-bottom:12px;">
+  <button type="button" class="ord-tab active" data-rv-tab="bovinas" role="tab">Bovinas</button>
+  <button type="button" class="ord-tab" data-rv-tab="solicitudes" role="tab">Solicitudes <span class="ord-tab-n" id="rv-n-sol">0</span></button>
+  <button type="button" class="ord-tab" data-rv-tab="clientes" role="tab">Por cliente</button>
+</div>
+
+<!-- Bovinas -->
+<div id="rv-vista-bovinas">
+  <div class="search-bar">
+    <div class="search-input-wrap">
+      <span>🔍</span>
+      <input type="text" id="rv-buscar" placeholder="Buscar bovina, código o cliente (ej. negro 33, SSAYS)..." />
+    </div>
+    <select class="input-classic" id="rv-filtro" style="width:200px;">
+      <option value="pedir">Para pedir (pedir + pronto)</option>
+      <option value="uso">Todas las que se usan</option>
+      <option value="">Todas</option>
+    </select>
+  </div>
+  <div id="rv-lista" class="dv-lista"><div class="op-vacio">Cargando…</div></div>
+  <div class="help-banner" style="margin-top:14px;">
+    <span>💡</span>
+    <span id="rv-reglas">Consumo = lo que gastaron las selladoras en los últimos 30 días.</span>
+  </div>
+</div>
+
+<!-- Solicitudes -->
+<div id="rv-vista-solicitudes" style="display:none;">
+  <div id="rv-pin-aviso"></div>
+  <div class="search-bar">
+    <select class="input-classic" id="rv-sol-filtro" style="width:200px;">
+      <option value="abiertas">Pendientes y en camino</option>
+      <option value="">Todas</option>
+    </select>
+  </div>
+  <div id="rv-sol-lista" class="dv-lista"><div class="op-vacio">Cargando…</div></div>
+</div>
+
+<!-- Por cliente -->
+<div id="rv-vista-clientes" style="display:none;">
+  <div class="search-bar">
+    <select class="input-classic" id="rv-cliente" style="min-width:220px;"></select>
+    <div class="search-input-wrap">
+      <span>🔍</span>
+      <input type="text" id="rv-cli-buscar" placeholder="Filtrar bolsa o medida (ej. 140, 33x40)..." />
+    </div>
+    <label class="btn-classic" style="cursor:pointer;" title="Carga el archivo con la bovina de cada artículo (cruce del Excel de medidas)">
+      📄 Cargar bovinas desde archivo<input type="file" id="rv-archivo" accept=".json,application/json" style="display:none;" />
+    </label>
+  </div>
+  <div id="rv-cli-lista" class="dv-lista"><div class="op-vacio">Cargando…</div></div>
+</div>
+
+<!-- Ventana: solicitar pedido -->
+<div id="rv-modal" class="rv-modal" style="display:none;">
+  <div class="rv-modal-caja">
+    <div class="rv-modal-titulo">🛒 Solicitar pedido</div>
+    <div class="dv-sub" id="rv-f-bovina"></div>
+    <div class="rv-form">
+      <label>Kg a pedir<input type="number" min="1" step="1" id="rv-f-kg" class="input-classic" /></label>
+      <label>Bovinas aprox.<input type="number" min="0" step="1" id="rv-f-bov" class="input-classic" /></label>
+      <label>Proveedor<input type="text" id="rv-f-prov" class="input-classic" /></label>
+      <label>Fecha de entrega (la que da el proveedor)<input type="date" id="rv-f-fecha" class="input-classic" /></label>
+      <label class="rv-ancho">Motivo<input type="text" id="rv-f-motivo" class="input-classic" /></label>
+      <label class="rv-ancho">Tu nombre<input type="text" id="rv-f-nombre" class="input-classic" /></label>
+    </div>
+    <div class="dv-btns">
+      <button type="button" class="btn-classic" id="rv-f-cancelar">Cancelar</button>
+      <button type="button" class="btn-classic btn-ingreso" id="rv-f-enviar">Enviar para aprobación</button>
+    </div>
+  </div>
+</div>
